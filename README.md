@@ -1,78 +1,73 @@
-<h1 align="center">ChatGPT Exporter</h1>
+# ChatGPT Exporter Local
 
-<div align="center">
+A Tampermonkey userscript that archives ChatGPT conversations as complete JSON with their files.
+It is a local, English-only fork of [ChatGPT Exporter](https://github.com/pionxzh/chatgpt-exporter) 2.44.0 by pionxzh, under the same MIT license.
 
-## A GreasyFork script to export the chat history of [ChatGPT](https://chatgpt.com/)
-
-[![license][license-image]][license-url]
-[![release][release-image]][release-url]
-[![GreasyFork][GreasyFork-image]][GreasyFork-url]
-
-[license-image]: https://img.shields.io/github/license/pionxzh/chatgpt-exporter?color=red
-[license-url]: https://github.com/pionxzh/chatgpt-exporter/blob/master/LICENSE
-[release-image]: https://img.shields.io/github/v/release/pionxzh/chatgpt-exporter?color=blue
-[release-url]: https://github.com/pionxzh/chatgpt-exporter/releases/latest
-[GreasyFork-image]: https://img.shields.io/static/v1?label=%20&message=GreasyFork&style=flat-square&labelColor=7B0000&color=960000&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH3ggEBCQHM3fXsAAAAVdJREFUOMudkz2qwkAUhc/goBaGJBgUtBCZyj0ILkpwAW7Bws4yO3AHLiCtEFD8KVREkoiFxZzX5A2KGfN4F04zMN+ce+5c4LMUgDmANYBnrnV+plBSi+FwyHq9TgA2LQpvCiEiABwMBtzv95RSfoNEHy8DYBzHrNVqVEr9BWKcqNFoxF6vx3a7zc1mYyC73a4MogBg7vs+z+czO50OW60Wt9stK5UKp9Mpj8cjq9WqDTBHnjAdxzGQZrPJw+HA31oulzbAWgLoA0CWZVBKIY5jzGYzdLtdE9DlcrFNrY98zobqOA6TJKHW2jg4nU5sNBpFDp6mhVe5rsvVasUwDHm9Xqm15u12o+/7Hy0gD8KatOd5vN/v1FozTVN6nkchxFuI6hsAAIMg4OPxMJCXdtTbR7JJCMEgCJhlGUlyPB4XfumozInrupxMJpRSRtZlKoNYl+m/6/wDuWAjtPfsQuwAAAAASUVORK5CYII=
-[GreasyFork-url]: https://greasyfork.org/scripts/456055-chatgpt-exporter
-
-English &nbsp;&nbsp;|&nbsp;&nbsp; [Français](./README_FR.md) &nbsp;&nbsp;|&nbsp;&nbsp; [Indonesia](./README_ID.md) &nbsp;&nbsp;|&nbsp;&nbsp; [한국어](./README_KR.md) &nbsp;&nbsp;|&nbsp;&nbsp; [Türkçe](./README_TR.md) &nbsp;&nbsp;|&nbsp;&nbsp; [繁體中文](./README_ZH-TW.md) &nbsp;&nbsp;|&nbsp;&nbsp; [简体中文](./README_ZH-CN.md)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/readme/hero-en-dark.png">
-  <img width="960" alt="The ChatGPT Exporter menu opened from its icon in the ChatGPT sidebar" src="./docs/readme/hero-en-light.png">
-</picture>
+Installable file: `dist/ChatGPT-Exporter-Local.user.js`
 
 ## Install
 
-### Prerequisites
+1. In Tampermonkey, disable the original ChatGPT Exporter, or both controls show.
+2. Open `dist/ChatGPT-Exporter-Local.user.js` in Firefox, or use Tampermonkey > Utilities > Import from file.
+3. Confirm the installation and reload ChatGPT. The control is at the bottom left.
 
-<align>Install <b>`Tampermonkey`</b></align>
+The script never updates itself. `@updateURL` and `@downloadURL` are `none`.
 
-[<img src="https://user-images.githubusercontent.com/3750161/214147732-c75e96a4-48a4-4b64-b407-c2402e899a75.PNG" height="60" alt="Chrome" valign="middle">][link-chrome] &nbsp;&nbsp; [<img src="https://user-images.githubusercontent.com/3750161/214148610-acdef778-753e-470e-8765-6cc97bca85ed.png" height="60" alt="Firefox" valign="middle">][link-firefox] &nbsp;&nbsp; [<img src="https://user-images.githubusercontent.com/3750161/233201810-d1026855-0482-44c8-b1ec-c7247134473e.png" height="60" alt="Chrome" valign="middle">][link-edge]
+### Upgrade this script
 
-[link-chrome]: https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo 'Chrome Web Store'
-[link-firefox]: https://addons.mozilla.org/firefox/addon/tampermonkey 'Firefox Add-ons'
-[link-edge]: https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd 'Edge Add-ons'
+Install the newer file the same way. The settings and the export history stay, as long as `@name` and `@namespace` do.
 
-### UserScript
+### Keep the settings and export history of the original
 
-| Greasyfork                                                                        | GitHub                                                                                       |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [![Install][Install-1-image]][install-1-url] | [![Install][Install-2-image]][install-2-url] |
+Tampermonkey stores data per script, so a normal install starts with the defaults and an empty export history.
+To take over the original's data:
 
-[Install-1-image]: https://img.shields.io/badge/-Install-blue
-[Install-1-url]: https://greasyfork.org/scripts/456055-chatgpt-exporter
-[Install-2-image]: https://img.shields.io/badge/-Install-blue
-[Install-2-url]: https://raw.githubusercontent.com/pionxzh/chatgpt-exporter/master/dist/chatgpt.user.js
+1. Open the original in Tampermonkey's editor and note its `@name` and `@namespace` lines.
+2. Replace the whole text with this script, put those two lines back, and save.
 
-> Make sure that the [`Allow User Scripts` is enabled](https://www.tampermonkey.net/faq.php?q=Q209) in your browser settings for Tampermonkey.
+The settings are imported on the next page load. The original's own values are not changed or deleted.
 
-</div>
+### Roll back
 
-#
+- To the original: disable this script and enable the original. If you replaced it, paste `tm.js` back. Its settings are still there.
+- To an earlier version of this fork: `git show <commit>:dist/ChatGPT-Exporter-Local.user.js`, and install the result.
+- The supplied file is `tm.js`. The tag `upstream-2.44.0` has the matching source.
 
-## 📚 Supported Formats
+## Use
 
-- Copy as text
-- Screenshot (PNG)
-- Markdown
-- HTML
-- JSON (OpenAI official format, TavernAI/SillyTavern and Ooba)
+- **Export JSON** saves the open conversation.
+- **Bulk export** lists your conversations and saves the selected ones, 100 per ZIP by default.
+- **More formats** has Markdown, HTML, text, screenshot, OpenAI, TavernAI and Ooba formats.
+- **Settings** apply at once, in all open tabs. **Reset Defaults** restores every setting and keeps the export history.
+- If you hide the control, bring it back from the Tampermonkey menu.
 
-Use **Export All** to export many conversations at once.
+A conversation without files is one `.json`. With files it is a `.zip`:
 
-## 💬 Using DeepSeek too?
+    ChatGPT_20261226_001247_75ac93e1-1234-4567-8901-123456789abc_Hermes-Configuration.zip
+        conversation.json
+        manifest.json
+        images/
+        files/
 
-Check out [**DeepSeek Exporter**](https://github.com/pionxzh/deepseek-exporter), a sister project that brings the same one-click export to [DeepSeek](https://chat.deepseek.com/), including DeepThink reasoning and web-search sources.
+Names are `ChatGPT_YYYYMMDD_HHMMSS_CHATID_NAME.ext`, with the UTC time of the export.
+The result message, and `status` in the archive, tell a complete export from a partial one.
 
-## 🤝 Contribution
+## Documentation
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md)
+- [Archive format](docs/ARCHIVE-SCHEMA.md)
+- [Settings](docs/CONFIGURATION.md)
+- [Differences from the original](docs/DEVIATIONS.md)
+- [Test results](docs/TEST-RESULTS.md)
+- [Known limitations](docs/LIMITATIONS.md)
+- [Dependencies](docs/DEPENDENCIES.md), [SBOM](sbom.cdx.json) and [license notices](THIRD-PARTY-NOTICES.md)
 
-## ⭐ Star History
+## Develop
 
-<div align="center">
+Needs Node 22 or later.
 
-<img src="https://star-history.dera.page/svg?repos=pionxzh/chatgpt-exporter&type=Date" width="600" height="400" alt="Star History Chart" valign="middle">
-
-</div>
+    npx pnpm@8.14.1 install
+    npx pnpm@8.14.1 test                 # types and unit tests
+    npx pnpm@8.14.1 lint
+    npx pnpm@8.14.1 build                # dist/, SBOM and license notices
+    npx pnpm@8.14.1 test:browser:setup   # once: private Firefox, geckodriver, Tampermonkey
+    npx pnpm@8.14.1 test:browser         # the built script in Firefox, against a mock ChatGPT
