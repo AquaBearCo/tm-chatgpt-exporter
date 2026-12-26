@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Exporter - AB Fork
 // @namespace    chatgpt-exporter-ab-fork
-// @version      3.1.0
+// @version      3.2.0
 // @author       pionxzh
 // @description  Archive ChatGPT conversations as complete JSON with their files. AB fork of ChatGPT Exporter by pionxzh.
 // @license      MIT
@@ -18,14 +18,13 @@
 // @exclude      https://chat.openai.com/api/*
 // @exclude      https://chat.openai.com/auth/*
 // @exclude      https://chat.openai.com/backend-api/*
-// @connect      127.0.0.1
 // @grant        GM_addValueChangeListener
 // @grant        GM_deleteValue
+// @grant        GM_download
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
 // @grant        GM_setValue
-// @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @run-at       document-end
 // @noframes
@@ -399,11 +398,11 @@
 	}))(), 1);
 	var _GM_addValueChangeListener = (() => typeof GM_addValueChangeListener != "undefined" ? GM_addValueChangeListener : void 0)();
 	var _GM_deleteValue = (() => typeof GM_deleteValue != "undefined" ? GM_deleteValue : void 0)();
+	var _GM_download = (() => typeof GM_download != "undefined" ? GM_download : void 0)();
 	var _GM_getValue = (() => typeof GM_getValue != "undefined" ? GM_getValue : void 0)();
 	var _GM_registerMenuCommand = (() => typeof GM_registerMenuCommand != "undefined" ? GM_registerMenuCommand : void 0)();
 	var _GM_setClipboard = (() => typeof GM_setClipboard != "undefined" ? GM_setClipboard : void 0)();
 	var _GM_setValue = (() => typeof GM_setValue != "undefined" ? GM_setValue : void 0)();
-	var _GM_xmlhttpRequest = (() => typeof GM_xmlhttpRequest != "undefined" ? GM_xmlhttpRequest : void 0)();
 	var _unsafeWindow = (() => typeof unsafeWindow != "undefined" ? unsafeWindow : void 0)();
 	var import_dist = __toESM(__commonJSMin(((exports, module, this$1) => {
 		var __assign = this$1 && this$1.__assign || function() {
@@ -493,6 +492,7 @@
 	var KEY_EXPORTED_UPDATE_TIMES = "exporter:exported_update_times";
 	var KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT = "exporter:exported_update_times_by_format";
 	var KEY_FAILED_EXPORTS = "exporter:failed_exports";
+	var KEY_FOLDER_RECORD = "exporter:folder_record";
 	var DOT_CHAT_ID_PREFIX = "__dot__";
 	var PAGE_SIZE = 32;
 	var DotExportError = class extends Error {};
@@ -10147,13 +10147,14 @@
 		"Export Report Partial Records": "Exported with parts missing:",
 		"Retry Failed": "Retry failed and partial ({{n}})",
 		"Destination": "Save Exports To",
-		"Destination Description": "The folder needs the helper program on this computer. With it, the bulk export knows which chats are saved already.",
+		"Destination Description": "The folder is in the download folder of your browser. With it, the bulk export knows which chats are saved already. Markdown and HTML files go to the downloads themselves.",
 		"Destination Browser": "Browser downloads",
-		"Helper Checking": "Looking for the helper…",
-		"Helper Connected": "Helper {{version}} is running and saves to {{folder}}.",
-		"Helper Unreachable": "The folder helper does not answer. Start it with \"systemctl --user restart chatgpt-export-ab\", install it with helper/install.sh, or choose browser downloads in the settings.",
-		"Helper Answered": "The folder helper answered with error {{status}}",
-		"Try Again": "Try again",
+		"Folder Unavailable": "Tampermonkey could not save into the folder ({{error}}). Check that its Download Mode is not turned off, or choose browser downloads in the settings.",
+		"Read Folder": "Read folder",
+		"Read Folder Description": "Pick the export folder, to count exactly the chats that are in it. Useful after you added or deleted files. Nothing is uploaded.",
+		"Read Folder Progress": "Reading… {{done}} of {{total}}",
+		"Read Folder Done": "The folder holds {{n}} chats.",
+		"Read Folder Empty": "No exported chats were found in that folder, so nothing was changed.",
 		"Sync": "Sync all chats",
 		"Sync Description": "Goes through your whole chat list and saves every chat that is new or has changed.",
 		"Sync Listing": "Looking through your chats… {{n}}",
@@ -10215,7 +10216,7 @@
 		}
 	};
 	var DEFAULT_SETTINGS = {
-		destination: "helper",
+		destination: "folder",
 		filenameFormat: "ChatGPT_{export_date}_{export_time}_{chat_id}_{title}",
 		primaryFormat: "json",
 		timestamps: true,
@@ -10292,7 +10293,7 @@
 		})) : void 0;
 	};
 	var VALIDATORS = {
-		destination: isOneOf("helper", "browser"),
+		destination: isOneOf("folder", "browser"),
 		filenameFormat: isText(300),
 		primaryFormat: isOneOf("json", "markdown", "html"),
 		timestamps: isBoolean,
@@ -10379,7 +10380,7 @@
 		snapshot = next;
 		listeners.forEach((listener) => listener());
 	}
-	function save({ schemaVersion, values }) {
+	function save$1({ schemaVersion, values }) {
 		const before = saveError;
 		try {
 			ScriptStorage.set(KEY_SETTINGS, {
@@ -10406,7 +10407,7 @@
 			...saveError ? getSettings() : withDefaults(stored.values),
 			...pickValidSettings(patch)
 		};
-		save({
+		save$1({
 			schemaVersion: stored.schemaVersion,
 			values: {
 				...stored.values,
@@ -10425,7 +10426,7 @@
 	function initSettings() {
 		const stored = readStored();
 		const settings = withDefaults(stored.values);
-		save({
+		save$1({
 			schemaVersion: stored.schemaVersion,
 			values: {
 				...stored.values,
@@ -11049,84 +11050,95 @@
 		}
 		return `${sanitizeFileName(truncateName(sanitizeFileName(fill(_title)), maxLength - extension.length, 240 - nameSize(extension).bytes)) || "Untitled"}${extension}`;
 	}
-	var HELPER_URL = "http://127.0.0.1:47615/v1";
-	var TIMEOUT_MS = 1e4;
-	var UPLOAD_TIMEOUT_MS = 6e5;
-	var HelperError = class extends Error {
+	var FOLDER = "chatgpt-export-ab";
+	var FOLDER_LABEL = `Downloads/${FOLDER}`;
+	var STALL_MS = 3e5;
+	var FolderError = class extends Error {
 		fatal;
 		constructor(message, fatal) {
 			super(message);
 			this.fatal = fatal;
 		}
 	};
-	function request(path, { data, headers, signal } = {}) {
+	var unavailable = (error) => new FolderError(t$1("Folder Unavailable", { error }), true);
+	function assertFolderAvailable() {
+		if (typeof _GM_download !== "function") throw unavailable("GM_download is missing");
+	}
+	function download$1(name, content, signal) {
 		return new Promise((resolve, reject) => {
-			if (typeof _GM_xmlhttpRequest !== "function") {
-				reject(new HelperError(t$1("Helper Unreachable"), true));
-				return;
-			}
 			if (signal?.aborted) {
 				reject(signal.reason);
 				return;
 			}
-			const unreachable = () => reject(new HelperError(t$1("Helper Unreachable"), true));
-			const running = _GM_xmlhttpRequest({
-				method: data ? "POST" : "GET",
-				url: `${HELPER_URL}${path}`,
-				headers: {
-					"X-ChatGPT-Export": "1",
-					...headers
-				},
-				data,
-				binary: !!data,
-				anonymous: true,
-				responseType: "text",
-				timeout: data ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS,
-				onload: ({ status, responseText }) => {
-					let body;
-					try {
-						body = JSON.parse(responseText);
-					} catch {
-						unreachable();
-						return;
-					}
-					if (status === 200) resolve(body);
-					else reject(new HelperError(body.error || t$1("Helper Answered", { status }), status >= 500));
-				},
-				onerror: unreachable,
-				ontimeout: unreachable,
-				onabort: () => reject(signal?.reason ?? new HelperError(t$1("Helper Unreachable"), true))
-			});
-			signal?.addEventListener("abort", () => running?.abort?.(), { once: true });
+			let running;
+			let stall;
+			const ended = new AbortController();
+			const settle = (finish) => {
+				clearTimeout(stall);
+				ended.abort();
+				finish();
+			};
+			const fail = (reason) => settle(() => reject(reason));
+			const stop = (reason) => {
+				running?.abort?.();
+				fail(reason);
+			};
+			const watch = () => {
+				clearTimeout(stall);
+				if (!ended.signal.aborted) stall = setTimeout(stop, STALL_MS, { error: "timeout" });
+			};
+			signal?.addEventListener("abort", () => stop(signal.reason), { signal: ended.signal });
+			const details = {
+				url: content,
+				name: `${FOLDER}/${name}`,
+				mode: "browser",
+				saveAs: false,
+				conflictAction: "uniquify",
+				onload: () => settle(resolve),
+				onprogress: watch,
+				onerror: fail,
+				ontimeout: () => fail({ error: "timeout" })
+			};
+			watch();
+			running = _GM_download(details);
 		});
 	}
-	function getHelperStatus() {
-		return request("/status");
+	function plainName(name) {
+		return name.normalize("NFKD").replace(/[^\w.()-]+/g, "-").replace(/-{2,}/g, "-");
 	}
-	function getSavedIndex() {
-		return request("/index");
+	async function saveToFolder(name, content, signal) {
+		assertFolderAvailable();
+		for (const candidate of new Set([name, plainName(name)])) try {
+			await download$1(candidate, content, signal);
+			return `${FOLDER_LABEL}/${candidate}`;
+		} catch (reason) {
+			signal?.throwIfAborted();
+			const { error, details } = reason ?? {};
+			if (error === "not_whitelisted") return null;
+			if (/illegal characters/i.test(error ?? "") && candidate !== plainName(name)) continue;
+			throw unavailable([error || "unknown", details].filter(Boolean).join(", "));
+		}
+		throw unavailable("unknown");
 	}
-	async function sendToHelper(name, content, signal) {
-		const headers = {
-			"Content-Type": "application/octet-stream",
-			"X-Content-SHA256": await sha256(await readBytes(content))
+	async function save(name, type, content, signal) {
+		if (getSettings().destination === "folder") {
+			const path = await saveToFolder(name, content instanceof Blob ? content : new Blob([content], { type }), signal);
+			if (path) return {
+				path,
+				inFolder: true
+			};
+		}
+		downloadFile(name, type, content);
+		return {
+			path: name,
+			inFolder: false
 		};
-		const { folder, file } = await request(`/files?name=${encodeURIComponent(name)}`, {
-			data: content,
-			headers,
-			signal
-		});
-		return `${folder}/${file}`;
 	}
 	async function saveFile(name, type, content, signal) {
-		if (getSettings().destination === "browser") {
-			downloadFile(name, type, content);
-			return name;
-		}
-		return sendToHelper(name, content instanceof Blob ? content : new Blob([content], { type }), signal);
+		return (await save(name, type, content, signal)).path;
 	}
 	async function assertCanSave() {
-		if (getSettings().destination === "helper") await getHelperStatus();
+		if (getSettings().destination === "folder") assertFolderAvailable();
 	}
 	var import_jszip_min = __toESM(__commonJSMin(((exports, module) => {
 		var define;
@@ -21483,7 +21495,7 @@ ${p}
 		if (oobaData.visible[0] && oobaData.visible[0][0] === "<|BEGIN-VISIBLE-CHAT|>") oobaData.visible[0][0] = "";
 		return JSON.stringify(oobaData, null, 2);
 	}
-	var version = "3.1.0";
+	var version = "3.2.0";
 	var title = "ChatGPT Exporter - AB Fork";
 	var upstreamVersion = "2.44.0";
 	var EXPORTER_NAME = title;
@@ -21792,14 +21804,110 @@ ${p}
 			reason: asset.reason ?? ""
 		}))];
 	}
+	function toMs(time) {
+		if (time == null) return 0;
+		if (typeof time === "number") return time * 1e3;
+		return new Date(time).getTime();
+	}
+	function getExportedTimes(format) {
+		const times = ScriptStorage.get(KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT)?.[format];
+		if (times && typeof times === "object") return times;
+		const legacy = ScriptStorage.get(KEY_EXPORTED_UPDATE_TIMES);
+		return legacy && typeof legacy === "object" ? legacy : {};
+	}
+	function markExported(format, conversations) {
+		if (conversations.length === 0) return;
+		const times = { ...getExportedTimes(format) };
+		for (const conversation of conversations) {
+			const ms = toMs(conversation.update_time);
+			if (ms > (times[conversation.id] ?? 0)) times[conversation.id] = ms;
+		}
+		const byFormat = ScriptStorage.get("exporter:exported_update_times_by_format") ?? {};
+		ScriptStorage.set(KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT, {
+			...byFormat,
+			[format]: times
+		});
+	}
+	function getFailedExports(format) {
+		const times = ScriptStorage.get(KEY_FAILED_EXPORTS)?.[format];
+		return times && typeof times === "object" ? times : {};
+	}
+	function updateFailedExports(format, failedIds, doneIds) {
+		const before = getFailedExports(format);
+		const times = { ...before };
+		for (const id of doneIds) delete times[id];
+		for (const id of failedIds) if (id) times[id] = Date.now();
+		if (JSON.stringify(times) === JSON.stringify(before)) return;
+		const byFormat = ScriptStorage.get("exporter:failed_exports") ?? {};
+		ScriptStorage.set(KEY_FAILED_EXPORTS, {
+			...byFormat,
+			[format]: times
+		});
+	}
+	function filterByExportStatus(conversations, status, format) {
+		if (status === "all") return conversations;
+		if (status === "failed") {
+			const failed = getFailedExports(format);
+			return conversations.filter((c) => c.id in failed);
+		}
+		const times = getExportedTimes(format);
+		const isNew = (c) => !(c.id in times);
+		const isUpdated = (c) => c.id in times && times[c.id] < toMs(c.update_time);
+		if (status === "not_exported") return conversations.filter(isNew);
+		if (status === "updated") return conversations.filter(isUpdated);
+		return conversations.filter((c) => isNew(c) || isUpdated(c));
+	}
+	function isBetter(a, b) {
+		if (a.updated !== b.updated) return a.updated > b.updated;
+		if (a.status === "partial" !== (b.status === "partial")) return b.status === "partial";
+		return a.exported >= b.exported;
+	}
+	function merge(record, entries) {
+		const merged = { ...record };
+		for (const [id, entry] of Object.entries(entries)) if (!Object.hasOwn(merged, id) || isBetter(entry, merged[id])) merged[id] = entry;
+		return merged;
+	}
+	var time = (value) => toMs(value) || 0;
+	function entriesOf(info) {
+		const entries = {};
+		const add = (id, updated, status) => {
+			if (typeof id === "string" && id && typeof status === "string") entries[id] = {
+				updated,
+				status,
+				exported: time(info.exported_at)
+			};
+		};
+		if (info?.schema === "chatgpt-exporter-local/conversation") {
+			const { conversation, list_entry, status } = info;
+			if (conversation && !["share", "dot"].includes(conversation.source_kind)) add(conversation.id, Math.max(time(conversation.updated_at), time(list_entry?.update_time)), status);
+		} else if (info?.schema === "chatgpt-exporter-local/bulk" && Array.isArray(info.conversations)) for (const item of info.conversations) add(item?.id, time(item?.updated_at), item?.status);
+		return entries;
+	}
+	function getSavedRecord() {
+		const record = ScriptStorage.get(KEY_FOLDER_RECORD);
+		return record && typeof record === "object" ? record : {};
+	}
+	function addToSavedRecord(entries) {
+		ScriptStorage.set(KEY_FOLDER_RECORD, merge(getSavedRecord(), entries));
+	}
+	function replaceSavedRecord(all) {
+		const record = all.reduce(merge, {});
+		ScriptStorage.set(KEY_FOLDER_RECORD, record);
+		return record;
+	}
 	async function saveArchive(archive, nameFor, { signal, onPacking } = {}) {
-		if (archive.files.size === 0) return saveFile(nameFor("json"), "application/json", serializeConversation(archive), signal);
-		onPacking?.();
-		const zip = new import_jszip_min.default();
-		for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes);
-		const blob = await generateZip(zip);
-		signal?.throwIfAborted();
-		return saveFile(nameFor("zip"), "application/zip", blob, signal);
+		let saved;
+		if (archive.files.size === 0) saved = await save(nameFor("json"), "application/json", serializeConversation(archive), signal);
+		else {
+			onPacking?.();
+			const zip = new import_jszip_min.default();
+			for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes);
+			const blob = await generateZip(zip);
+			signal?.throwIfAborted();
+			saved = await save(nameFor("zip"), "application/zip", blob, signal);
+		}
+		if (saved.inFolder) addToSavedRecord(entriesOf(archive.info));
+		return saved.path;
 	}
 	async function exportToJson(control = {}) {
 		const settings = getSettings();
@@ -22432,7 +22540,7 @@ ${p}
 					updateTime: conversation.update_time,
 					exportedAt
 				};
-				if (target.kind === "helper") await saveArchive(archive, (ext) => getFileNameWithFormat(format, ext, values));
+				if (target.kind === "files") await saveArchive(archive, (ext) => getFileNameWithFormat(format, ext, values));
 				else {
 					let folder = ensureUniqueFileName(getFileNameWithFormat(format, "dir", {
 						...values,
@@ -22475,7 +22583,7 @@ ${p}
 					title: conversation.title || "Untitled",
 					reason
 				});
-				if (target.kind === "folder" && isFatalFileSystemError(error) || error instanceof HelperError && error.fatal) {
+				if (target.kind === "folder" && isFatalFileSystemError(error) || error instanceof FolderError && error.fatal) {
 					abortedByFatalError = reason;
 					break;
 				}
@@ -22547,59 +22655,6 @@ ${p}
 			items: [...head.values()],
 			hasMore
 		};
-	}
-	function toMs(time) {
-		if (time == null) return 0;
-		if (typeof time === "number") return time * 1e3;
-		return new Date(time).getTime();
-	}
-	function getExportedTimes(format) {
-		const times = ScriptStorage.get(KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT)?.[format];
-		if (times && typeof times === "object") return times;
-		const legacy = ScriptStorage.get(KEY_EXPORTED_UPDATE_TIMES);
-		return legacy && typeof legacy === "object" ? legacy : {};
-	}
-	function markExported(format, conversations) {
-		if (conversations.length === 0) return;
-		const times = { ...getExportedTimes(format) };
-		for (const conversation of conversations) {
-			const ms = toMs(conversation.update_time);
-			if (ms > (times[conversation.id] ?? 0)) times[conversation.id] = ms;
-		}
-		const byFormat = ScriptStorage.get("exporter:exported_update_times_by_format") ?? {};
-		ScriptStorage.set(KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT, {
-			...byFormat,
-			[format]: times
-		});
-	}
-	function getFailedExports(format) {
-		const times = ScriptStorage.get(KEY_FAILED_EXPORTS)?.[format];
-		return times && typeof times === "object" ? times : {};
-	}
-	function updateFailedExports(format, failedIds, doneIds) {
-		const before = getFailedExports(format);
-		const times = { ...before };
-		for (const id of doneIds) delete times[id];
-		for (const id of failedIds) if (id) times[id] = Date.now();
-		if (JSON.stringify(times) === JSON.stringify(before)) return;
-		const byFormat = ScriptStorage.get("exporter:failed_exports") ?? {};
-		ScriptStorage.set(KEY_FAILED_EXPORTS, {
-			...byFormat,
-			[format]: times
-		});
-	}
-	function filterByExportStatus(conversations, status, format) {
-		if (status === "all") return conversations;
-		if (status === "failed") {
-			const failed = getFailedExports(format);
-			return conversations.filter((c) => c.id in failed);
-		}
-		const times = getExportedTimes(format);
-		const isNew = (c) => !(c.id in times);
-		const isUpdated = (c) => c.id in times && times[c.id] < toMs(c.update_time);
-		if (status === "not_exported") return conversations.filter(isNew);
-		if (status === "updated") return conversations.filter(isUpdated);
-		return conversations.filter((c) => isNew(c) || isUpdated(c));
 	}
 	function collectConversations(files) {
 		const conversations = new Map();
@@ -22776,34 +22831,53 @@ ${p}
 			this.eventEmitter.emit("done", this.results);
 		}
 	};
+	async function readArchive(file) {
+		try {
+			if (/\.json$/i.test(file.name)) return entriesOf(JSON.parse(await file.text())?.[ARCHIVE_KEY]);
+			const manifest = (await import_jszip_min.default.loadAsync(await readBytes(file))).file("manifest.json");
+			return manifest ? entriesOf(JSON.parse(await manifest.async("string"))) : {};
+		} catch {
+			return {};
+		}
+	}
+	async function readFolder(files, onProgress) {
+		const candidates = files.filter(({ name, webkitRelativePath }) => /\.(?:json|zip)$/i.test(name) && !name.startsWith(".") && (webkitRelativePath ?? "").split("/").length <= 2);
+		const found = [];
+		for (const [index, file] of candidates.entries()) {
+			const entries = await readArchive(file);
+			if (Object.keys(entries).length > 0) found.push(entries);
+			onProgress?.(index + 1, candidates.length);
+		}
+		return found;
+	}
 	var TOLERANCE_MS = 1e3;
-	function savedStateOf({ id, update_time }, { conversations }) {
-		if (!Object.hasOwn(conversations, id)) return "new";
-		const { updated, status } = conversations[id];
+	function savedStateOf({ id, update_time }, record) {
+		if (!Object.hasOwn(record, id)) return "new";
+		const { updated, status } = record[id];
 		if (toMs(update_time) > updated + TOLERANCE_MS) return "changed";
 		return status === "partial" ? "incomplete" : "saved";
 	}
-	function needsSync(items, index) {
-		return items.filter((item) => ["new", "changed"].includes(savedStateOf(item, index)));
+	function needsSync(items, record) {
+		return items.filter((item) => ["new", "changed"].includes(savedStateOf(item, record)));
 	}
-	function filterBySavedState(items, status, index, format) {
+	function filterBySavedState(items, status, record, format) {
 		if (status === "all") return items;
-		if (status === "not_exported_or_updated") return needsSync(items, index);
+		if (status === "not_exported_or_updated") return needsSync(items, record);
 		const failed = getFailedExports(format);
 		return items.filter((item) => {
-			const state = savedStateOf(item, index);
+			const state = savedStateOf(item, record);
 			if (status === "failed") return state === "incomplete" || state !== "saved" && Object.hasOwn(failed, item.id);
 			return state === (status === "updated" ? "changed" : "new");
 		});
 	}
-	function countSavedStates(items, index) {
+	function countSavedStates(items, record) {
 		const counts = {
 			new: 0,
 			changed: 0,
 			incomplete: 0,
 			saved: 0
 		};
-		for (const item of items) counts[savedStateOf(item, index)]++;
+		for (const item of items) counts[savedStateOf(item, record)]++;
 		return counts;
 	}
 	async function listAllConversations({ signal, onProgress, onWait }) {
@@ -23378,7 +23452,7 @@ ${p}
 			})]
 		});
 	};
-	var ConversationSelect = ({ conversations, selected, setSelected, disabled, loading, error, exportType, savedIndex }) => {
+	var ConversationSelect = ({ conversations, selected, setSelected, disabled, loading, error, exportType, savedRecord }) => {
 		const [query, setQuery] = h("");
 		const lastClickedIndex = _$2(-1);
 		const [sortField, setSortField] = h("create_time");
@@ -23403,12 +23477,12 @@ ${p}
 		const allFilteredSelected = filtered.length > 0 && filtered.every((c) => selected.some((x) => x.id === c.id));
 		const selectByExportStatus = T$1((status) => {
 			lastClickedIndex.current = -1;
-			setSelected(savedIndex ? filterBySavedState(filtered, status, savedIndex, exportType) : filterByExportStatus(filtered, status, exportType));
+			setSelected(savedRecord ? filterBySavedState(filtered, status, savedRecord, exportType) : filterByExportStatus(filtered, status, exportType));
 		}, [
 			filtered,
 			setSelected,
 			exportType,
-			savedIndex
+			savedRecord
 		]);
 		return o(k$1, { children: [
 			o("input", {
@@ -23565,7 +23639,7 @@ ${p}
 					}),
 					filtered.map((c, index) => {
 						const isSelected = selected.some((x) => x.id === c.id);
-						const state = savedIndex && savedStateOf(c, savedIndex);
+						const state = savedRecord && savedStateOf(c, savedRecord);
 						return o("li", {
 							className: "ce-select-item",
 							onClickCapture: (e) => {
@@ -23623,7 +23697,7 @@ ${p}
 		] });
 	};
 	var JSON_ARCHIVE = "JSON (ZIP)";
-	var HELPER_BATCH_SIZE = 10;
+	var FOLDER_BATCH_SIZE = 10;
 	var CLOSED = new Error("The dialog was closed");
 	var BULK_FORMATS = [
 		{
@@ -23699,15 +23773,16 @@ ${p}
 		const [error, setError] = h("");
 		const [processing, setProcessing] = h(false);
 		const [syncing, setSyncing] = h(false);
+		const [reading, setReading] = h(false);
 		const [selected, setSelected] = h([]);
 		const [exportType, setExportType] = h(() => PRIMARY_KEYS[getSettings().primaryFormat]);
 		const folderSupported = F$1(() => canSaveToFolder(), []);
-		const toHelper = destination === "helper";
-		const tracked = toHelper && exportType === JSON_ARCHIVE;
-		const folderAvailable = !toHelper && folderSupported && !!BULK_FORMATS.find((o) => o.key === exportType)?.folder;
+		const toExportFolder = destination === "folder";
+		const tracked = toExportFolder && exportType === JSON_ARCHIVE;
+		const folderAvailable = !toExportFolder && folderSupported && !!BULK_FORMATS.find((o) => o.key === exportType)?.folder;
 		const toFolder = folderAvailable && saveToFolder;
 		const targetRef = _$2({ kind: "zip" });
-		const disabled = processing || syncing || selected.length === 0;
+		const disabled = processing || syncing || reading || selected.length === 0;
 		const [hasMore, setHasMore] = h(false);
 		const [hasMoreHidden, setHasMoreHidden] = h(false);
 		const [loadingMore, setLoadingMore] = h(false);
@@ -23740,26 +23815,39 @@ ${p}
 		const exportStatsRef = _$2(emptyStats(0));
 		const [exportReport, setExportReport] = h(null);
 		const startingRef = _$2(false);
-		const [savedIndex, setSavedIndex] = h(null);
-		const [helperError, setHelperError] = h("");
+		const [savedRecord, setSavedRecord] = h(getSavedRecord);
+		const [folderError, setFolderError] = h("");
+		const folderInputRef = _$2(null);
 		const [syncNote, setSyncNote] = h("");
 		const syncControllerRef = _$2(null);
 		const fetchGenRef = _$2(0);
-		const refreshSavedIndex = T$1(async () => {
+		const onFolderPicked = T$1(async (e) => {
+			const input = e.target;
+			const files = Array.from(input.files ?? []);
+			input.value = "";
+			if (!files.length) return;
+			setReading(true);
+			setFolderError("");
 			try {
-				const index = await getSavedIndex();
-				setSavedIndex(index);
-				setHelperError("");
-				return index;
+				const found = await readFolder(files, (done, total) => setSyncNote(t$1("Read Folder Progress", {
+					done,
+					total
+				})));
+				if (found.length === 0) {
+					setSyncNote("");
+					setFolderError(t$1("Read Folder Empty"));
+					return;
+				}
+				const record = replaceSavedRecord(found);
+				setSavedRecord(record);
+				setSyncNote(t$1("Read Folder Done", { n: Object.keys(record).length }));
 			} catch (err) {
-				setSavedIndex(null);
-				setHelperError(formatExportError(err));
-				return null;
+				setSyncNote("");
+				setFolderError(formatExportError(err));
+			} finally {
+				setReading(false);
 			}
 		}, []);
-		p(() => {
-			if (toHelper) refreshSavedIndex();
-		}, [toHelper, refreshSavedIndex]);
 		const onUpload = T$1(async (e) => {
 			const input = e.target;
 			const files = Array.from(input.files ?? []).sort((a, b) => a.name.localeCompare(b.name));
@@ -23799,7 +23887,7 @@ ${p}
 					request: async () => {
 						if (!conversation) {
 							conversation = await fetchConversation(id, signal);
-							if (targetRef.current.kind !== "helper") conversationCache.set(id, {
+							if (targetRef.current.kind !== "files") conversationCache.set(id, {
 								updateTime: update_time,
 								conversation
 							});
@@ -23972,9 +24060,9 @@ ${p}
 				completedAt: new Date().toISOString()
 			};
 			setExportReport(report);
-			if (getSettings().destination === "helper") refreshSavedIndex();
+			setSavedRecord(getSavedRecord());
 			if (report.failed.length > 0 || report.partial.length > 0 || report.abortedReason) console.warn("[Exporter] Export finished with issues:", report);
-		}, [exportType, refreshSavedIndex]);
+		}, [exportType]);
 		p(() => {
 			const off = requestQueue.on("done", async (results) => {
 				const batchIdx = batchIndexRef.current;
@@ -24064,7 +24152,7 @@ ${p}
 			exportedAtRef.current = new Date();
 			imageFailuresRef.current.clear();
 			exportStatsRef.current = emptyStats(items.length);
-			const chunks = chunkArray(items, targetRef.current.kind === "helper" ? HELPER_BATCH_SIZE : batchSize);
+			const chunks = chunkArray(items, targetRef.current.kind === "files" ? FOLDER_BATCH_SIZE : batchSize);
 			pendingBatchesRef.current = chunks;
 			batchIndexRef.current = 0;
 			totalBatchesRef.current = chunks.length;
@@ -24117,13 +24205,13 @@ ${p}
 			try {
 				await assertCanSave();
 			} catch (err) {
-				setSavedIndex(null);
-				setHelperError(formatExportError(err));
+				setFolderError(formatExportError(err));
 				return;
 			} finally {
 				startingRef.current = false;
 			}
-			targetRef.current = { kind: tracked ? "helper" : "zip" };
+			setFolderError("");
+			targetRef.current = { kind: tracked ? "files" : "zip" };
 			if (toFolder) {
 				let directory;
 				try {
@@ -24168,8 +24256,8 @@ ${p}
 					onProgress: (n) => setSyncNote(t$1("Sync Listing", { n })),
 					onWait: (n) => setSyncNote(t$1("Sync Waiting", { n }))
 				});
-				const index = await refreshSavedIndex();
-				signal.throwIfAborted();
+				const record = getSavedRecord();
+				setSavedRecord(record);
 				setError("");
 				setSelected([]);
 				setApiConversations(main);
@@ -24182,9 +24270,8 @@ ${p}
 					hasMore: false
 				};
 				setSyncNote(projectError ? t$1("Sync Projects Failed", { error: formatExportError(projectError) }) : "");
-				if (!index) return;
 				const all = dedupeById([...main, ...hidden]);
-				const items = needsSync(all, index);
+				const items = needsSync(all, record);
 				if (items.length > 0) await exportAll(items);
 				else if (!projectError) setSyncNote(t$1("Sync Nothing", { n: all.length }));
 			} catch (err) {
@@ -24198,8 +24285,7 @@ ${p}
 		}, [
 			processing,
 			exportAllLimit,
-			exportAll,
-			refreshSavedIndex
+			exportAll
 		]);
 		const retryItems = F$1(() => {
 			if (!exportReport) return [];
@@ -24478,34 +24564,45 @@ ${p}
 				disabled: processing || syncing,
 				loading: projectsLoading
 			}),
-			toHelper && o("div", {
+			toExportFolder && o("div", {
 				className: "ce-sync",
 				children: [
 					o("span", {
-						className: `ce-sync-text${helperError ? " ce-sync-error" : ""}`,
-						role: helperError ? "alert" : "status",
-						children: helperError || syncNote || savedIndex && (tracked ? t$1("Sync Summary", {
-							folder: savedIndex.folder,
-							...countSavedStates(conversations, savedIndex)
-						}) : savedIndex.folder) || t$1("Helper Checking")
-					}),
-					helperError && !syncing && o("button", {
-						className: "ce-button ce-button-neutral",
-						disabled: processing,
-						onClick: refreshSavedIndex,
-						children: t$1("Try Again")
+						className: `ce-sync-text${folderError ? " ce-sync-error" : ""}`,
+						role: folderError ? "alert" : "status",
+						children: folderError || syncNote || (tracked ? t$1("Sync Summary", {
+							folder: "Downloads/chatgpt-export-ab",
+							...countSavedStates(conversations, savedRecord)
+						}) : "Downloads/chatgpt-export-ab")
 					}),
 					syncing && !processing && o("button", {
 						className: "ce-button ce-button-red",
 						onClick: () => syncControllerRef.current?.abort(),
 						children: t$1("Cancel")
 					}),
-					savedIndex && tracked && !syncing && exportSource === "API" && selectedProjectId === null && o("button", {
-						className: "ce-button ce-button-green",
-						disabled: processing,
-						title: t$1("Sync Description"),
-						onClick: sync,
-						children: t$1("Sync")
+					tracked && !syncing && o("div", {
+						className: "ce-hstack",
+						children: [o("button", {
+							className: "ce-button ce-button-neutral",
+							disabled: processing || reading,
+							title: t$1("Read Folder Description"),
+							onClick: () => folderInputRef.current?.click(),
+							children: t$1("Read Folder")
+						}), exportSource === "API" && selectedProjectId === null && o("button", {
+							className: "ce-button ce-button-green",
+							disabled: processing || reading,
+							title: t$1("Sync Description"),
+							onClick: sync,
+							children: t$1("Sync")
+						})]
+					}),
+					o("input", {
+						type: "file",
+						webkitdirectory: true,
+						multiple: true,
+						hidden: true,
+						ref: folderInputRef,
+						onChange: onFolderPicked
 					})
 				]
 			}),
@@ -24513,11 +24610,11 @@ ${p}
 				conversations,
 				selected,
 				setSelected,
-				disabled: processing || syncing,
+				disabled: processing || syncing || reading,
 				loading,
 				error,
 				exportType,
-				savedIndex: tracked ? savedIndex : null
+				savedRecord: tracked ? savedRecord : null
 			}),
 			exportSource === "API" && !loading && !processing && !syncing && (hasMore || hasMoreHidden) && o("div", {
 				className: "ce-load-more",
@@ -24606,7 +24703,7 @@ ${p}
 					}),
 					o("span", {
 						className: "ce-progress-count",
-						children: progress.totalBatches > 1 && targetRef.current.kind !== "helper" ? `${t$1("Batch progress", {
+						children: progress.totalBatches > 1 && targetRef.current.kind !== "files" ? `${t$1("Batch progress", {
 							current: progress.batchIndex + 1,
 							total: progress.totalBatches
 						})} \u00B7 ${progress.completed}/${progress.total}` : `${progress.completed}/${progress.total}`
@@ -25051,37 +25148,15 @@ ${p}
 	}
 	function DestinationCard() {
 		const { destination } = useSettings();
-		const [status, setStatus] = h(null);
-		const [error, setError] = h("");
-		p(() => {
-			if (destination !== "helper") return;
-			let current = true;
-			setError("");
-			getHelperStatus().then((answer) => {
-				if (current) setStatus(answer);
-			}, (reason) => {
-				if (current) setError(reason instanceof Error ? reason.message : String(reason));
-			});
-			return () => {
-				current = false;
-			};
-		}, [destination]);
 		return o(Card, {
 			title: "Destination",
 			description: "Destination Description",
-			children: [o(Select, {
+			children: o(Select, {
 				label: "Destination",
 				value: destination,
-				options: [["helper", status?.folder ?? "~/.chatgpt-export-ab"], ["browser", t$1("Destination Browser")]],
+				options: [["folder", FOLDER_LABEL], ["browser", t$1("Destination Browser")]],
 				onChange: (value) => updateSettings({ destination: value })
-			}), destination === "helper" && o("p", {
-				className: "ce-setting-preview-line",
-				role: "status",
-				children: error || (status ? t$1("Helper Connected", {
-					version: status.version,
-					folder: status.folder
-				}) : t$1("Helper Checking"))
-			})]
+			})
 		});
 	}
 	function SettingDialog(props) {
