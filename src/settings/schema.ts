@@ -29,8 +29,10 @@ export interface Settings {
     generatedFiles: boolean
     /** Conversations the bulk export lists before "Load more" */
     listLimit: number
-    /** Conversations per bulk download */
+    /** Conversations that are fetched and then saved together */
     batchSize: number
+    /** `YYYY-MM-DD`: the bulk list and the sync go back to this day. Empty for no limit. */
+    syncSince: string
     saveToFolder: boolean
     controlVisible: boolean
     controlPosition: ControlPosition
@@ -66,7 +68,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
     attachments: true,
     generatedFiles: true,
     listLimit: 200,
-    batchSize: 100,
+    batchSize: 20,
+    syncSince: '',
     saveToFolder: false,
     controlVisible: true,
     controlPosition: 'bottom-left',
@@ -87,6 +90,8 @@ const isOneOf = <T extends string>(...allowed: T[]): Validator<T> => value =>
     allowed.includes(value as T) ? value as T : undefined
 const isInteger = ({ min, max }: { min: number, max: number }): Validator<number> => value =>
     Number.isInteger(value) && value as number >= min && value as number <= max ? value as number : undefined
+const isDay: Validator<string> = value =>
+    value === '' || (typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(value))) ? value : undefined
 const isMetaList: Validator<ExportMeta[]> = (value) => {
     if (!Array.isArray(value) || value.length > 100) return undefined
     const valid = value.every(item => typeof item?.name === 'string' && typeof item?.value === 'string')
@@ -111,6 +116,7 @@ const VALIDATORS: { [K in keyof Settings]: Validator<Settings[K]> } = {
     generatedFiles: isBoolean,
     listLimit: isInteger(LIST_LIMIT),
     batchSize: isInteger(BATCH_SIZE),
+    syncSince: isDay,
     saveToFolder: isBoolean,
     controlVisible: isBoolean,
     controlPosition: isOneOf('bottom-left', 'bottom-right'),

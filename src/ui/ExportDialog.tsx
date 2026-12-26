@@ -20,6 +20,7 @@ import { FOLDER_LABEL } from '../folder/download'
 import { readFolder } from '../folder/read'
 import { getSavedRecord, replaceSavedRecord } from '../folder/record'
 import { countSavedStates, filterBySavedState, needsSync, savedStateOf } from '../folder/saved'
+import { isPastSince, isSince, sinceToMs } from '../folder/since'
 import { listAllConversations } from '../folder/sync'
 import { sleep, timestamp } from '../utils/utils'
 import type { ApiConversationItem, ApiConversationWithId, ApiProjectInfo, ConversationListPage, HiddenProjectScan, ProjectConversationList, SkippedFile } from '../api'
@@ -53,7 +54,7 @@ const conversationCache = new Map<string, { updateTime: ApiConversationItem['upd
  * dialog reopens and then refreshed from the head. Project lists are not
  * cached: they page by cursor, so the head refresh does not apply as is.
  */
-let listCache: (ConversationListPage & { limit: number }) | null = null
+let listCache: (ConversationListPage & { limit: number, since: number }) | null = null
 
 function dropFromListCache(ids: Set<string>) {
     if (listCache) listCache = { ...listCache, items: listCache.items.filter(c => !ids.has(c.id)) }
@@ -504,8 +505,8 @@ interface BulkFormat {
 
 const JSON_ARCHIVE = 'JSON (ZIP)'
 
-/** The export folder gets one file per conversation, saved after every few, so a closed tab loses little */
-const FOLDER_BATCH_SIZE = 10
+/** ChatGPT opened on this day, so no chat is older */
+const FIRST_DAY = '2022-11-30'
 
 /** Why a request was stopped, when the dialog was closed */
 const CLOSED = new Error('The dialog was closed')
@@ -540,7 +541,7 @@ interface DialogContentProps {
 }
 
 const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
-    const { listLimit: exportAllLimit, batchSize, saveToFolder, destination } = useSettings()
+    const { listLimit: exportAllLimit, batchSize, saveToFolder, destination, syncSince } = useSettings()
 
     const fileInputRef = useRef<HTMLInputElement>(null)
     const [exportSource, setExportSource] = useState<ExportSource>('API')
@@ -573,6 +574,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     const [exportType, setExportType] = useState(() => PRIMARY_KEYS[getSettings().primaryFormat])
     const folderSupported = useMemo(() => canSaveToFolder(), [])
     const toExportFolder = destination === 'folder'
+    const since = sinceToMs(syncSince)
     /** JSON archives in the export folder are compared with the list */
     const tracked = toExportFolder && exportType === JSON_ARCHIVE
     const folderAvailable = !toExportFolder && folderSupported && !!BULK_FORMATS.find(o => o.key === exportType)?.folder
@@ -934,7 +936,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         exportedAtRef.current = new Date()
         imageFailuresRef.current.clear()
         exportStatsRef.current = emptyStats(items.length)
-        const chunks = chunkArray(items, targetRef.current.kind === 'files' ? FOLDER_BATCH_SIZE : batchSize)
+        const chunks = chunkArray(items, batchSize)
         pendingBatchesRef.current = chunks
         batchIndexRef.current = 0
         totalBatchesRef.current = chunks.length
@@ -1023,6 +1025,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         try {
             const { main, hidden, projectError } = await listAllConversations({
                 signal,
+                since,
                 onProgress: n => setSyncNote(t('Sync Listing', { n })),
                 onWait: n => setSyncNote(t('Sync Waiting', { n })),
             })
@@ -1034,12 +1037,12 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             setHiddenConversations(hidden)
             setHasMore(false)
             setHasMoreHidden(false)
-            listCache = { limit: exportAllLimit, items: main, hasMore: false }
+            listCache = { limit: exportAllLimit, since, items: main, hasMore: false }
             setSyncNote(projectError ? t('Sync Projects Failed', { error: formatExportError(projectError) }) : '')
             const all = dedupeById([...main, ...hidden])
             const items = needsSync(all, record)
             if (items.length > 0) await exportAll(items)
-            else if (!projectError) setSyncNote(t('Sync Nothing', { n: all.length }))
+            else if (!projectError) setSyncNote(since ? t('Sync Nothing Since', { date: syncSince, n: all.length }) : t('Sync Nothing', { n: all.length }))
         }
         catch (err) {
             if (signal.reason === CLOSED) return
@@ -1051,7 +1054,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             syncControllerRef.current = null
             setSyncing(false)
         }
-    }, [processing, exportAllLimit, exportAll])
+    }, [processing, exportAllLimit, exportAll, since, syncSince])
 
     /** What the last export did not get completely, for another try */
     const retryItems = useMemo(() => {
@@ -1140,13 +1143,13 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         const mainIds = new Set(mainItems.map(({ id }) => id))
         try {
             await fetchHiddenProjectConversations(scan, mainIds, limit, (batch) => {
-                if (!signal.aborted) setHiddenConversations(previous => [...previous, ...batch])
-            }, signal)
+                if (!signal.aborted) setHiddenConversations(previous => [...previous, ...batch.filter(item => isSince(item, since))])
+            }, signal, page => isPastSince(page, since))
         }
         finally {
             if (!signal.aborted) setHasMoreHidden(scan.pending.length > 0)
         }
-    }, [])
+    }, [since])
 
     // Auto-load conversations on dialog open (or when project changes)
     useEffect(() => {
@@ -1160,7 +1163,10 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             : { id: selectedProjectId, cursor: null, seenCursors: new Set<string>() }
         projectListRef.current = project
         hiddenProjectScanRef.current = null
-        const cache = project === null && listCache?.limit === exportAllLimit ? listCache : null
+        // A date replaces the count. It does not apply to the list of one project.
+        const listSince = project === null ? since : 0
+        const limit = listSince ? Infinity : exportAllLimit
+        const cache = project === null && listCache?.limit === exportAllLimit && listCache.since === since && listCache.items.length > 0 ? listCache : null
         setSelected([])
         setHiddenConversations([])
         setLoadingMore(false)
@@ -1178,10 +1184,10 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     cache,
                     (offset, limit) => fetchConversationsPage(offset, limit, signal),
                     LIST_PAGE_SIZE,
-                    exportAllLimit,
+                    limit,
                 )
                 if (!alive()) return
-                items = refreshed.items
+                items = refreshed.items.filter(item => isSince(item, listSince))
                 hasMore = refreshed.hasMore
                 setApiConversations(items)
                 setHasMore(hasMore)
@@ -1194,12 +1200,13 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             }
             else {
                 const loadedIds = new Set<string>()
-                while (items.length < exportAllLimit) {
-                    const page = await fetchConversationListPage(project, loadedIds, exportAllLimit - items.length, signal)
+                while (items.length < limit) {
+                    const page = await fetchConversationListPage(project, loadedIds, limit - items.length, signal)
                     if (!alive()) return
-                    items.push(...page.items)
-                    hasMore = page.hasMore
-                    if (page.items.length > 0) setApiConversations(prev => [...prev, ...page.items])
+                    const found = page.items.filter(item => isSince(item, listSince))
+                    items.push(...found)
+                    hasMore = page.hasMore && !isPastSince(page.items, listSince)
+                    if (found.length > 0) setApiConversations(prev => [...prev, ...found])
                     setHasMore(hasMore)
                     if (page.error) throw page.error
                     if (!hasMore) break
@@ -1207,8 +1214,8 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             }
 
             if (project !== null) return
-            if (!cache || listCache === cache) listCache = { limit: exportAllLimit, items, hasMore }
-            await loadHiddenProjects(items, exportAllLimit, signal)
+            if (!cache || listCache === cache) listCache = { limit: exportAllLimit, since, items, hasMore }
+            await loadHiddenProjects(items, limit, signal)
         }
 
         void load()
@@ -1219,7 +1226,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             })
             .finally(() => { if (alive()) setLoading(false) })
         return () => controller.abort()
-    }, [exportAllLimit, selectedProjectId, listRevision, loadHiddenProjects])
+    }, [exportAllLimit, since, selectedProjectId, listRevision, loadHiddenProjects])
 
     const loadMore = useCallback(async () => {
         const signal = listAbortRef.current?.signal
@@ -1244,7 +1251,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             setHasMore(page.hasMore)
             if (page.error) throw page.error
             if (project !== null) return
-            listCache = { limit: exportAllLimit, items, hasMore: page.hasMore }
+            listCache = { limit: exportAllLimit, since, items, hasMore: page.hasMore }
             // A failed initial main page may have prevented the first project scan.
             if (!hiddenProjectScanRef.current) await loadHiddenProjects(items, exportAllLimit, signal)
         }
@@ -1258,7 +1265,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             if (loadMoreRequestRef.current === signal) loadMoreRequestRef.current = null
             if (alive()) setLoadingMore(false)
         }
-    }, [apiConversations, exportAllLimit, hasMore, hasMoreHidden, loadHiddenProjects])
+    }, [apiConversations, exportAllLimit, since, hasMore, hasMoreHidden, loadHiddenProjects])
 
     const totalBatches = Math.ceil(selected.length / batchSize) || 1
 
@@ -1334,6 +1341,27 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     loading={projectsLoading}
                 />
             )}
+            {exportSource === 'API' && selectedProjectId === null && (
+                <div className="ce-since" title={t('Since Description')}>
+                    <label className="ce-hstack">
+                        {t('Since')}
+                        <input
+                            type="date"
+                            className="ce-date"
+                            value={syncSince}
+                            disabled={processing || syncing}
+                            // While a year is typed, the field has values such as 0002-12-01
+                            min={FIRST_DAY}
+                            onInput={({ currentTarget: { value, validity } }) => {
+                                if (validity.valid) updateSettings({ syncSince: value })
+                            }}
+                        />
+                    </label>
+                    {since > 0 && (
+                        <button className="ce-button ce-button-neutral" disabled={processing || syncing} onClick={() => updateSettings({ syncSince: '' })}>{t('Since All')}</button>
+                    )}
+                </div>
+            )}
             {toExportFolder && (
                 <div className="ce-sync">
                     <span className={`ce-sync-text${folderError ? ' ce-sync-error' : ''}`} role={folderError ? 'alert' : 'status'}>
@@ -1348,7 +1376,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                         <div className="ce-hstack">
                             <button className="ce-button ce-button-neutral" disabled={processing || reading} title={t('Read Folder Description')} onClick={() => folderInputRef.current?.click()}>{t('Read Folder')}</button>
                             {exportSource === 'API' && selectedProjectId === null && (
-                                <button className="ce-button ce-button-green" disabled={processing || reading} title={t('Sync Description')} onClick={sync}>{t('Sync')}</button>
+                                <button className="ce-button ce-button-green" disabled={processing || reading} title={t('Sync Description')} onClick={sync}>{since ? t('Sync From', { date: syncSince }) : t('Sync')}</button>
                             )}
                         </div>
                     )}

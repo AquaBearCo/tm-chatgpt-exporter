@@ -27,6 +27,7 @@ let host: HTMLDivElement
 let chats: Map<string, string>
 let intercept: (path: string, params: URLSearchParams) => Response | Promise<Response> | undefined
 let fetched: string[]
+let listed: string[]
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } })
 const files = () => downloads.names()
@@ -42,6 +43,7 @@ function stubChatGPT() {
         const list = (inProject: boolean) => [...chats].filter(([id]) => id.startsWith('p') === inProject).map(([id, time]) => ({ id, title: `Chat ${id}`, create_time: time, update_time: time }))
         if (path.includes('/gizmos/proj/')) return json({ items: list(true), cursor: null })
         if (path.endsWith('/conversations')) {
+            listed.push(searchParams.get('offset')!)
             const offset = Number(searchParams.get('offset'))
             const items = list(false)
             return json({ items: items.slice(offset, offset + 100), total: items.length })
@@ -84,6 +86,7 @@ async function openDialog() {
     render(null, host)
     vi.resetModules()
     fetched = []
+    listed = []
     const { ExportDialog } = await import('../src/ui/ExportDialog')
     await act(async () => render(<ExportDialog open onOpenChange={() => {}} />, host))
 }
@@ -148,6 +151,7 @@ it('saves every chat once, and afterwards only what is new or changed', async ()
 }, 60_000)
 
 it('goes on where an interrupted sync stopped', async () => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { batchSize: 10 } }))
     for (let i = 0; i < 25; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
     // The disk is full during the second group of ten
     intercept = (path) => {
@@ -220,4 +224,63 @@ it('does not load anything when Tampermonkey cannot save into the folder', async
     await until(() => note().includes('GM_download is missing'))
     expect(fetched).toEqual([])
     expect(files()).toEqual([])
+})
+
+const setSince = (syncSince: string) => localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { syncSince } }))
+const day = (n: number) => new Date(2026, 11, n, 12).toISOString()
+
+it('goes back to a day instead of a count, in the list and in the sync', async () => {
+    // Newest first, as ChatGPT lists them: 250 from December, 400 older ones
+    for (let i = 0; i < 250; i++) chats.set(`c${i}`, day(20))
+    chats.set('first', new Date(2026, 11, 1, 0, 0, 1).toISOString())
+    for (let i = 0; i < 400; i++) chats.set(`old${i}`, new Date(2026, 10, 30, 23, 59).toISOString())
+    chats.set('p1', day(5))
+    chats.set('pOld', day(-30))
+    setSince('2026-12-01')
+    await openDialog()
+    await until(() => note().includes('252 new'))
+    // The page with nothing from December ends it
+    expect(listed).toEqual(['0', '100', '200', '300'])
+    expect([...document.body.querySelectorAll('button')].some(b => b.textContent?.includes('Load'))).toBe(false)
+
+    await click('Sync from 2026-12-01')
+    await until(() => report().includes('All 252 conversations were exported completely'))
+    expect(fetched.filter(id => /old/i.test(id))).toEqual([])
+    await click('Sync from 2026-12-01')
+    await until(() => note() === 'Everything changed since 2026-12-01 is saved. 252 chats checked.')
+
+    // Without the date it goes on to the end
+    await click('All chats')
+    await until(() => button('Sync all chats'))
+    fetched = []
+    await click('Sync all chats')
+    await until(() => report().includes('All 401 conversations'))
+    expect(fetched).toHaveLength(401)
+}, 60_000)
+
+it('reads the list to its end when it is not sorted by the last change', async () => {
+    // The first page is older, in no order, and the second has a new chat
+    for (let i = 0; i < 100; i++) chats.set(`old${i}`, day(-20 - (i * 7) % 30))
+    chats.set('new', day(20))
+    setSince('2026-12-01')
+    await openDialog()
+    await click('Sync from 2026-12-01')
+    await until(() => report().includes('All 1 conversations'))
+    expect(fetched).toEqual(['new'])
+})
+
+it('ignores a half typed date', async () => {
+    chats.set('c1', day(1))
+    await openDialog()
+    await until(() => note().includes('1 new'))
+    const input = document.body.querySelector<HTMLInputElement>('.ce-date')!
+    const type = async (value: string, valid: boolean) => {
+        Object.defineProperty(input, 'validity', { value: { valid }, configurable: true })
+        input.value = value
+        await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
+    }
+    await type('0002-12-10', false)
+    expect(button('Sync all chats')).toBeDefined()
+    await type('2026-12-10', true)
+    await until(() => button('Sync from 2026-12-10') && note().includes('0 new'))
 })

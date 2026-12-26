@@ -120,7 +120,7 @@ const DEFAULTS = {
     format: 'json',
     images: 'files',
     position: 'bottom-left',
-    batch: '100',
+    batch: '20',
     fields: ['title', '{title}', 'conversation_id', '{chat_id}', 'source', '{source}', 'model', '{model}', 'model_name', '{model_name}', 'create_time', '{create_time}', 'update_time', '{update_time}', 'export_time', '{timestamp}'],
     on: {
         'Save Attachments': true,
@@ -137,7 +137,7 @@ const DEFAULTS = {
     },
 }
 const only = ({ text: _text, preview: _preview, ...values }) => values
-const CHANGED = { ...DEFAULTS, destination: 'browser', file: '{title}-{chat_id}', batch: '20', on: { ...DEFAULTS.on, 'Export Sources': false, 'Use 24-hour format (eg. 23:59)': false } }
+const CHANGED = { ...DEFAULTS, destination: 'browser', file: '{title}-{chat_id}', batch: '30', on: { ...DEFAULTS.on, 'Export Sources': false, 'Use 24-hour format (eg. 23:59)': false } }
 
 test('the package imports into Tampermonkey and gets the specified defaults, in English', async () => {
     const zip = await JSZip.loadAsync(readFileSync(PACKAGE))
@@ -420,6 +420,7 @@ const select = query => run(`${FIND}
 
 test('bulk export: batches of 100, JSON first, all accounted for', async () => {
     await open(chatUrl(PLAIN_ID))
+    await change(() => setValue('Bulk Export Batch Size', '100'))
     await openBulk()
     assert.equal(await run(`${FIND} return root.querySelector('.ce-action-bar select').value`), 'JSON (ZIP)')
     writeFileSync(join(shots, 'bulk.png'), await driver.takeScreenshot(), 'base64')

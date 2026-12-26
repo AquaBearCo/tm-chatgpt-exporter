@@ -53,12 +53,13 @@ describe('defaults', () => {
             attachments: true,
             imageMode: 'files',
             generatedFiles: true,
-            batchSize: 100,
+            batchSize: 20,
+            syncSince: '',
             controlPosition: 'bottom-left',
             controlVisible: true,
         })
         expect(getSettings().metadataFields.map(field => field.name)).toEqual(['title', 'conversation_id', 'source', 'model', 'model_name', 'create_time', 'update_time', 'export_time'])
-        expect(stored()).toEqual({ schemaVersion: 1, values: DEFAULT_SETTINGS })
+        expect(stored()).toEqual({ schemaVersion: 2, values: DEFAULT_SETTINGS })
     })
 })
 
@@ -81,7 +82,8 @@ describe('persistence', () => {
             attachments: false,
             generatedFiles: false,
             listLimit: 500,
-            batchSize: 20,
+            batchSize: 50,
+            syncSince: '2026-11-25',
             saveToFolder: true,
             controlVisible: false,
             controlPosition: 'bottom-right',
@@ -139,6 +141,15 @@ describe('tabs', () => {
 })
 
 describe('upgrade', () => {
+    it('replaces the old default batch size, but no other choice', async () => {
+        gm.values.set(KEY, JSON.stringify({ schemaVersion: 1, values: { batchSize: 100, sources: false } }))
+        expect((await openTab()).getSettings()).toMatchObject({ batchSize: 20, sources: false })
+        gm.values.set(KEY, JSON.stringify({ schemaVersion: 1, values: { batchSize: 90 } }))
+        expect((await openTab()).getSettings().batchSize).toBe(90)
+        gm.values.set(KEY, JSON.stringify({ schemaVersion: 2, values: { batchSize: 100, syncSince: '2026-13-01' } }))
+        expect((await openTab()).getSettings()).toMatchObject({ batchSize: 100, syncSince: '' })
+    })
+
     it('takes over the settings of the original script and leaves them in place', async () => {
         gm.values.set('exporter:filename_format', '"{title}-mine"')
         gm.values.set('exporter:enable_meta', 'false')

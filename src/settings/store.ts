@@ -50,6 +50,8 @@ function importLegacySettings(): Record<string, unknown> {
 /** `MIGRATIONS[n]` turns the values of schema version n into version n + 1 */
 const MIGRATIONS: Record<number, (values: Record<string, unknown>) => Record<string, unknown>> = {
     0: () => importLegacySettings(),
+    // 100 was the default and is stored with every change of another setting
+    1: values => values.batchSize === 100 ? { ...values, batchSize: 20 } : values,
 }
 
 // 30 - Load

@@ -1026,6 +1026,8 @@ export async function fetchHiddenProjectConversations(
     maxConversations: number,
     onBatch: (batch: ApiConversationItem[]) => void,
     signal: AbortSignal,
+    /** Says that the rest of a project is not needed */
+    isPastEnd: (page: ApiConversationItem[]) => boolean = () => false,
 ): Promise<void> {
     let loaded = 0
     while (loaded < maxConversations && scan.pending.length > 0) {
@@ -1044,7 +1046,7 @@ export async function fetchHiddenProjectConversations(
             onBatch(items)
         }
         const error = advanceProjectCursor(project, page.cursor)
-        if (project.cursor === null) scan.pending.shift()
+        if (project.cursor === null || isPastEnd(page.items)) scan.pending.shift()
         if (error) throw error
     }
 }

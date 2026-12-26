@@ -411,6 +411,23 @@
     color: var(--ce-text-tertiary);
 }
 
+.ce-since {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.ce-date {
+    height: 2rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--ce-control-border);
+    border-radius: 4px;
+    font: inherit;
+    color: var(--ce-text-primary);
+    background-color: var(--ce-input-surface);
+}
+
 .ce-sync {
     display: flex;
     align-items: center;
