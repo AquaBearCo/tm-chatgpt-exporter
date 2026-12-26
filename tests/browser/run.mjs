@@ -1,5 +1,5 @@
 /* oxlint-disable no-console */
-// Acceptance tests of dist/ChatGPT-Exporter-Local.user.js in a real Firefox with
+// Acceptance tests of dist/ChatGPT-Exporter-Patrick-Fork.user.js in a real Firefox with
 // the real Tampermonkey, against a synthetic chatgpt.com. Run setup.sh first.
 //
 //   node tests/browser/run.mjs            headless
@@ -9,12 +9,14 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { DIR, createProfile, installScript, startFirefox } from './firefox.mjs'
+import { DIR, createProfile, importPackage, installScript, startFirefox } from './firefox.mjs'
 import { FILES, PLAIN_ID, RICH_ID, bulkId } from './fixtures.mjs'
 import { startServer } from './server.mjs'
 
 // 10 - Setup
-const SCRIPT = readFileSync('dist/ChatGPT-Exporter-Local.user.js', 'utf8')
+const SCRIPT = readFileSync('dist/ChatGPT-Exporter-Patrick-Fork.user.js', 'utf8')
+const { title: NAME, version: VERSION } = JSON.parse(readFileSync('package.json', 'utf8'))
+const PACKAGE = `dist/ChatGPT-Exporter-Patrick-Fork-${VERSION}-tampermonkey.zip`
 const HOST = '#chatgpt-exporter-local'
 const chatUrl = id => `https://chatgpt.com/c/${id}`
 const shots = join(DIR, 'screenshots')
@@ -22,7 +24,6 @@ mkdirSync(shots, { recursive: true })
 
 const server = await startServer({ dir: DIR })
 const { state } = server
-state.scripts['local.user.js'] = SCRIPT
 // The next release, to test an upgrade in place
 state.scripts['next.user.js'] = SCRIPT.replace(/(@version\s+)\S+/, '$199.0.0')
 // The original under its own name, and this fork saved over it in Tampermonkey's editor
@@ -133,12 +134,16 @@ const DEFAULTS = {
 const only = ({ text: _text, preview: _preview, ...values }) => values
 const CHANGED = { ...DEFAULTS, file: '{title}-{chat_id}', batch: '20', on: { ...DEFAULTS.on, 'Export Sources': false, 'Use 24-hour format (eg. 23:59)': false } }
 
-test('fresh install gets the specified defaults, in English', async () => {
-    assert.equal(await installScript(driver, 'local.user.js'), 'Install')
+test('the package imports into Tampermonkey and gets the specified defaults, in English', async () => {
+    const zip = await JSZip.loadAsync(readFileSync(PACKAGE))
+    assert.equal(await zip.file(`${NAME}.user.js`).async('string'), SCRIPT)
+    const page = await importPackage(driver, PACKAGE)
+    assert.ok(page.includes(NAME) && page.includes(VERSION), page)
     await open(chatUrl(RICH_ID))
     const settings = await readSettings()
     assert.deepEqual(only(settings), DEFAULTS)
     assert.ok(!/Language|🌐/.test(settings.text))
+    assert.ok(settings.text.includes(`${NAME} ${VERSION}`))
 })
 
 test('message times show on the page in 24-hour form', async () => {
@@ -353,6 +358,14 @@ test('another open tab follows a change, and does not undo it', async () => {
     })
     await driver.close()
     await driver.switchTo().window(first)
+})
+
+test('importing the package again keeps the settings and adds no second copy', async () => {
+    await importPackage(driver, PACKAGE)
+    await open(chatUrl(RICH_ID))
+    assert.deepEqual(only(await readSettings()), CHANGED)
+    await driver.sleep(1500)
+    assert.equal(await controls(), 1)
 })
 
 test('settings survive a script upgrade', async () => {
@@ -584,6 +597,7 @@ const summary = {
     firefox: capabilities.getBrowserVersion(),
     tampermonkey: JSON.parse(await (await JSZip.loadAsync(readFileSync(join(DIR, 'tampermonkey.xpi')))).file('manifest.json').async('string')).version,
     script_sha256: createHash('sha256').update(SCRIPT).digest('hex'),
+    package_sha256: createHash('sha256').update(readFileSync(PACKAGE)).digest('hex'),
     passed: results.filter(r => r.ok).length,
     failed: results.filter(r => !r.ok).length,
     hosts_refused_by_the_proxy: [...server.refused],

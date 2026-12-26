@@ -9,7 +9,7 @@ import { watchTemporaryChatId } from './temporaryChat'
 import { ExportControl } from './ui/ExportControl'
 import { createHost, keepMounted } from './ui/host'
 import { clockTime, onloadSafe } from './utils/utils'
-import { EXPORTER_VERSION } from './version'
+import { EXPORTER_NAME, EXPORTER_VERSION } from './version'
 import type { ExportControlHandle } from './ui/ExportControl'
 
 // 10 - Selectors
@@ -46,7 +46,7 @@ function main() {
         watchMessageTimestamps()
 
         // oxlint-disable-next-line no-console
-        console.log(`[Exporter] ChatGPT Exporter Local ${EXPORTER_VERSION} loaded`)
+        console.log(`[Exporter] ${EXPORTER_NAME} ${EXPORTER_VERSION} loaded`)
     })
 }
 

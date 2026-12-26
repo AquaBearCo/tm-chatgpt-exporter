@@ -9,6 +9,7 @@ import { BATCH_SIZE, LIST_LIMIT } from '../settings/schema'
 import { resetSettings, updateSettings } from '../settings/store'
 import { useSettings, useSettingsSaveError } from '../settings/useSettings'
 import { getFileNameWithFormat } from '../utils/download'
+import { EXPORTER_NAME, EXPORTER_VERSION } from '../version'
 import type { MessageKey } from '../messages'
 import type { ControlPosition, ExportMeta, ImageMode, PrimaryFormat, Settings } from '../settings/schema'
 import { Dialog } from './Dialog'
@@ -237,7 +238,11 @@ function SettingContent({ onClose }: { onClose: () => void }) {
             </div>
             {/* Outside the body so it stays pinned while the settings scroll */}
             <div className="ce-dialog-footer ce-setting-footer">
-                <span className="ce-setting-desc">{t('Saved Immediately')}</span>
+                <span className="ce-setting-desc">
+                    {t('Saved Immediately')}
+                    <br />
+                    {`${EXPORTER_NAME} ${EXPORTER_VERSION}`}
+                </span>
                 <button className="ce-button ce-button-neutral" onClick={reset}>{t('Reset Defaults')}</button>
                 <button className="ce-button ce-button-green ce-button-strong" onClick={onClose}>{t('Done')}</button>
             </div>

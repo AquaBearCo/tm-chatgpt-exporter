@@ -18,7 +18,7 @@ const style = stylistic.configs.customize({
 
 export default [
     {
-        ignores: ['dist/**', 'tm.js', 'upstream/**', '.browser-test/**', '**/*.md', 'pnpm-lock.yaml'],
+        ignores: ['dist/**', '*.user.js', 'tm.js', 'upstream/**', '.browser-test/**', '**/*.md', 'pnpm-lock.yaml'],
     },
     {
         linterOptions: { reportUnusedDisableDirectives: 'error' },

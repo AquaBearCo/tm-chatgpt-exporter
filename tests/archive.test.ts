@@ -115,7 +115,7 @@ describe('archive of one conversation', () => {
     it('describes the conversation without making anything up', async () => {
         const { _archive: info } = (await exportOne(rich())).json as { _archive: ArchiveInfo }
         expect(info).toMatchObject({ schema: 'chatgpt-exporter-local/conversation', schema_version: '1.0.0', status: 'complete', issues: [], list_entry: null })
-        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter Local', version: '2.44.1', upstream_version: '2.44.0' })
+        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - Patrick Fork', version: '3.0.0', upstream_version: '2.44.0' })
         expect(info.conversation).toEqual({
             id: RICH_ID,
             title: 'Hermes Configuration',

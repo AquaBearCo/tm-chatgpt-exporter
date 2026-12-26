@@ -54,7 +54,33 @@ export async function startFirefox(profile, proxyPort) {
     return driver
 }
 
-// 40 - Install a userscript the way a user does: open its URL, press Install
+// 40 - Import a package the way a user does: Utilities > Import from file, press Import
+export async function importPackage(driver, path) {
+    await driver.switchTo().newWindow('tab')
+    const utilities = await driver.getWindowHandle()
+    await driver.get(`moz-extension://${TM_UUID}/options.html#nav=utils`)
+    const file = await driver.wait(until.elementLocated(By.css('input[type="file"]')), 20_000)
+    await file.sendKeys(resolve(path))
+    await driver.wait(async () => {
+        for (const h of await driver.getAllWindowHandles()) {
+            await driver.switchTo().window(h)
+            if ((await driver.getCurrentUrl()).includes('ask.html')) return true
+        }
+        return false
+    }, 20_000, 'Tampermonkey did not open its import page')
+    const button = await driver.wait(until.elementLocated(By.css('input.import[value="Import"]')), 20_000)
+    const text = await driver.executeScript('return document.body.innerText')
+    await button.click()
+    await driver.sleep(2000)
+    for (const h of await driver.getAllWindowHandles()) {
+        await driver.switchTo().window(h)
+        if (h === utilities || (await driver.getCurrentUrl()).includes('ask.html')) await driver.close()
+    }
+    await driver.switchTo().window((await driver.getAllWindowHandles())[0])
+    return text
+}
+
+// 50 - Install a userscript the way a user does: open its URL, press Install
 export async function installScript(driver, name) {
     const before = await driver.getWindowHandle()
     // Tampermonkey cancels the navigation, which the driver would wait out

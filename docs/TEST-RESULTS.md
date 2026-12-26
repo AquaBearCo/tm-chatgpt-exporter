@@ -1,4 +1,19 @@
-# Test results for 2.44.1
+# Test results
+
+## 3.0.0
+
+3.0.0 changes the name, the version, the package and one line in the settings. The export code is the same as in 2.44.1.
+
+| Check | Result |
+|---|---|
+| Types, lint | Pass |
+| Unit tests | 374 of 374, in 43 files |
+| Import of the package in Tampermonkey 5.5.1 on Firefox 162.0.2 | Pass |
+| Loads on the live chatgpt.com after that import, without an account | Pass. The control shows, and an export without a conversation gives the right error. |
+| Browser tests | **Not run for 3.0.0.** The results below are for 2.44.1. |
+| Export of a real conversation | **Not tested** |
+
+## 2.44.1
 
 Script: `dist/ChatGPT-Exporter-Local.user.js`, SHA-256 `6afbc6ed3f07fb6ece11349d7001bdf8434e7020ce38b94e91b8109484930cfb`
 
@@ -10,7 +25,7 @@ Script: `dist/ChatGPT-Exporter-Local.user.js`, SHA-256 `6afbc6ed3f07fb6ece11349d
 | Browser tests | 24 of 24 |
 | Build from a clean clone | Same file, byte for byte |
 
-## Browser tests
+### Browser tests
 
 2026-12-26, Firefox 162.0.2 and Tampermonkey 5.5.1 on Linux, headless, against the mock site in `tests/browser/` with made-up conversations. This is not the live chatgpt.com. See [known limitations](LIMITATIONS.md).
 

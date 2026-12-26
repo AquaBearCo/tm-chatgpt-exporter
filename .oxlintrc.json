@@ -18,6 +18,7 @@
   },
   "ignorePatterns": [
     "dist/**",
+    "*.user.js",
     "tm.js",
     "upstream/**",
     ".browser-test/**"

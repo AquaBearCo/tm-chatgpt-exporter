@@ -1,21 +1,24 @@
-# ChatGPT Exporter Local
+# ChatGPT Exporter - Patrick Fork
 
 A Tampermonkey userscript that archives ChatGPT conversations as complete JSON with their files.
-It is a local, English-only fork of [ChatGPT Exporter](https://github.com/pionxzh/chatgpt-exporter) 2.44.0 by pionxzh, under the same MIT license.
+It is Patrick's English-only fork of [ChatGPT Exporter](https://github.com/pionxzh/chatgpt-exporter) 2.44.0 by pionxzh, under the same MIT license.
 
-Installable file: `dist/ChatGPT-Exporter-Local.user.js`
+Package to import: `dist/ChatGPT-Exporter-Patrick-Fork-3.0.0-tampermonkey.zip`
+The script alone: `dist/ChatGPT-Exporter-Patrick-Fork.user.js`
 
 ## Install
 
-1. In Tampermonkey, disable the original ChatGPT Exporter, or both controls show.
-2. Open `dist/ChatGPT-Exporter-Local.user.js` in Firefox, or use Tampermonkey > Utilities > Import from file.
-3. Confirm the installation and reload ChatGPT. The control is at the bottom left.
+1. In Tampermonkey, turn off or delete every other ChatGPT Exporter, including `ChatGPT Exporter Local` 2.44.1.
+2. Open Tampermonkey > Dashboard > Utilities > Import from file, and choose the package. Do not unpack it.
+3. Press **Import**, then reload ChatGPT. The control is at the bottom left.
 
+The bottom of the settings shows which version is running.
 The script never updates itself. `@updateURL` and `@downloadURL` are `none`.
 
-### Upgrade this script
+### Upgrade
 
-Install the newer file the same way. The settings and the export history stay, as long as `@name` and `@namespace` do.
+Import the newer package the same way. The settings and the export history stay.
+Settings do not carry over from 2.44.1, which has another name. The section below works for it too.
 
 ### Keep the settings and export history of the original
 
@@ -30,7 +33,7 @@ The settings are imported on the next page load. The original's own values are n
 ### Roll back
 
 - To the original: disable this script and enable the original. If you replaced it, paste `tm.js` back. Its settings are still there.
-- To an earlier version of this fork: `git show <commit>:dist/ChatGPT-Exporter-Local.user.js`, and install the result.
+- To 2.44.1: `git show v2.44.1-local:dist/ChatGPT-Exporter-Local.user.js > old.user.js`, and install the result.
 - The supplied file is `tm.js`. The tag `upstream-2.44.0` has the matching source.
 
 ## Use
@@ -68,6 +71,6 @@ Needs Node 22 or later.
     npx pnpm@8.14.1 install
     npx pnpm@8.14.1 test                 # types and unit tests
     npx pnpm@8.14.1 lint
-    npx pnpm@8.14.1 build                # dist/, SBOM and license notices
+    npx pnpm@8.14.1 build                # script, package, SBOM and license notices
     npx pnpm@8.14.1 test:browser:setup   # once: private Firefox, geckodriver, Tampermonkey
     npx pnpm@8.14.1 test:browser         # the built script in Firefox, against a mock ChatGPT

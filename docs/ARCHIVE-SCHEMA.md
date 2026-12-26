@@ -1,6 +1,6 @@
 # Archive format
 
-Schema version 1.0.0. The types are in `src/archive/schema.ts`.
+Schema version 1.0.0. The types are in `src/archive/schema.ts`. The schema names keep `chatgpt-exporter-local` from the first release, so that readers need no change.
 
 ## One conversation
 

@@ -4,7 +4,7 @@
 
 | Area | Original | This fork |
 |---|---|---|
-| Identity | `ChatGPT Exporter`, `pionxzh` | `ChatGPT Exporter Local`, `chatgpt-exporter-local` |
+| Identity | `ChatGPT Exporter`, `pionxzh` | `ChatGPT Exporter - Patrick Fork`, `chatgpt-exporter-patrick-fork` |
 | Updates | Greasy Fork | Never |
 | Pages | A list of chat addresses | All of chatgpt.com except its API and login addresses |
 | Libraries | Some from a CDN | All in the script |

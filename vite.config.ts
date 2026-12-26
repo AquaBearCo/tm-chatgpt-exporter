@@ -45,7 +45,7 @@ export default defineConfig({
                 'run-at': 'document-end',
             },
             build: {
-                fileName: 'ChatGPT-Exporter-Local.user.js',
+                fileName: 'ChatGPT-Exporter-Patrick-Fork.user.js',
                 // Serialized into the bundle and run in the page, so it must be self-contained.
                 cssSideEffects: (css: string) => {
                     const style = document.createElement('style')

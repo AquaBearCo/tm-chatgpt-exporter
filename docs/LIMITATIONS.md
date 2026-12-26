@@ -1,6 +1,7 @@
 # Known limitations
 
-- **Not tested on the live chatgpt.com.** The browser tests use a mock site with made-up conversations.
+- **Exports are not tested on the live chatgpt.com.** There, only loading and the control were checked, without an account. The browser tests export from a mock site with made-up conversations.
+- The browser tests were last run on 2.44.1. That an import keeps the settings follows from Tampermonkey's code and was not tried out.
 - Tested with Firefox and Tampermonkey on Linux only. Not tested in Chrome, on Windows or on macOS.
 - The way to keep the original's data (see README) was tested by installing a build with the original's name and namespace over it, not by pasting into Tampermonkey's editor.
 - Files are found through the references this script knows. A new kind of reference stays in the JSON but is not downloaded, and `status` cannot tell.

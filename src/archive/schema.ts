@@ -1,6 +1,7 @@
 /** The archive format. docs/ARCHIVE-SCHEMA.md describes it for readers. */
 
 // 10 - Identity
+// Names of the format, not of the script. They stay when the script is renamed.
 export const ARCHIVE_SCHEMA = 'chatgpt-exporter-local/conversation'
 export const BULK_SCHEMA = 'chatgpt-exporter-local/bulk'
 export const ARCHIVE_SCHEMA_VERSION = '1.0.0'

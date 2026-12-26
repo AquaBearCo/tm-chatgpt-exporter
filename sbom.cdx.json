@@ -5,9 +5,9 @@
   "metadata": {
     "component": {
       "type": "application",
-      "bom-ref": "chatgpt-exporter-local@2.44.1",
-      "name": "chatgpt-exporter-local",
-      "version": "2.44.1",
+      "bom-ref": "chatgpt-exporter-patrick-fork@3.0.0",
+      "name": "chatgpt-exporter-patrick-fork",
+      "version": "3.0.0",
       "licenses": [
         {
           "license": {

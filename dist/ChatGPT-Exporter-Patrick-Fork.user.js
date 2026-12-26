@@ -1,9 +1,9 @@
 // ==UserScript==
-// @name         ChatGPT Exporter Local
-// @namespace    chatgpt-exporter-local
-// @version      2.44.1
+// @name         ChatGPT Exporter - Patrick Fork
+// @namespace    chatgpt-exporter-patrick-fork
+// @version      3.0.0
 // @author       pionxzh
-// @description  Archive ChatGPT conversations as complete JSON with their files. Local fork of ChatGPT Exporter by pionxzh.
+// @description  Archive ChatGPT conversations as complete JSON with their files. Patrick's fork of ChatGPT Exporter by pionxzh.
 // @license      MIT
 // @icon         https://chatgpt.com/favicon.ico
 // @homepage     https://github.com/pionxzh/chatgpt-exporter
@@ -21385,8 +21385,8 @@ ${p}
 		if (oobaData.visible[0] && oobaData.visible[0][0] === "<|BEGIN-VISIBLE-CHAT|>") oobaData.visible[0][0] = "";
 		return JSON.stringify(oobaData, null, 2);
 	}
-	var version = "2.44.1";
-	var title = "ChatGPT Exporter Local";
+	var version = "3.0.0";
+	var title = "ChatGPT Exporter - Patrick Fork";
 	var upstreamVersion = "2.44.0";
 	var EXPORTER_NAME = title;
 	var EXPORTER_VERSION = version;
@@ -24923,7 +24923,11 @@ ${p}
 				children: [
 					o("span", {
 						className: "ce-setting-desc",
-						children: t$1("Saved Immediately")
+						children: [
+							t$1("Saved Immediately"),
+							o("br", {}),
+							`${EXPORTER_NAME} ${EXPORTER_VERSION}`
+						]
 					}),
 					o("button", {
 						className: "ce-button ce-button-neutral",
@@ -25263,7 +25267,7 @@ ${p}
 			subscribeSettings(applyTimeFormat);
 			registerMenuCommands(handle);
 			watchMessageTimestamps();
-			console.log(`[Exporter] ChatGPT Exporter Local ${EXPORTER_VERSION} loaded`);
+			console.log(`[Exporter] ${EXPORTER_NAME} ${EXPORTER_VERSION} loaded`);
 		});
 	}
 	function registerMenuCommands(handle) {
