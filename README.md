@@ -13,7 +13,7 @@ https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGP
 2. Open the link above and press **Install**.
 3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
 
-Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.2.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.3.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
 ### Where the exports go
 
@@ -54,6 +54,7 @@ The settings are imported on the next page load. The original's own values are n
 
 - **Export JSON** saves the open conversation.
 - **Bulk export** > **Sync all chats** goes through your whole chat list and saves every chat that is new or has changed since. Run it again whenever you like: what is saved already is not fetched again.
+- **Go back to** in the bulk export sets the day where the list and the sync stop, instead of a number of chats. Set it to the day before your last official ChatGPT export if you keep that for the older chats. A chat counts by its last change, so an old one that you continued is included.
 - The list marks each chat as New, Changed, Saved or Incomplete. You can also select chats yourself and press **Export**.
 - **More formats** has Markdown, HTML, text, screenshot, OpenAI, TavernAI and Ooba formats.
 - **Settings** apply at once, in all open tabs. **Reset Defaults** restores every setting and keeps the export history.

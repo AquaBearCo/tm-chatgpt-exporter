@@ -2,6 +2,11 @@
 
 The history of the original is in `upstream/CHANGELOG.md`.
 
+## 3.3.0
+
+- **Go back to** a day: the bulk list and the sync read back to that day instead of a number of chats, and leave out what was last changed before it.
+- Chats are fetched and saved 20 at a time by default. The batch size setting now applies to the export folder too. A stored value of 100, the old default, becomes 20.
+
 ## 3.2.0
 
 - No helper program any more. Tampermonkey saves into `chatgpt-export-ab` in the download folder, which can be a link to another place.

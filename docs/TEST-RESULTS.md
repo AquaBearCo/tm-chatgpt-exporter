@@ -1,5 +1,15 @@
 # Test results
 
+## 3.3.0
+
+| Check | Result |
+|---|---|
+| Types, lint | Pass |
+| Unit tests | 395 of 395, in 45 files |
+| Saving from Firefox through Tampermonkey into the folder | **Not tested** |
+| Browser tests | **Not run** |
+| Order of the chat list on the live site | **Not tested**. The stop at a day relies on it only to save time. |
+
 ## 3.2.0
 
 | Check | Result |

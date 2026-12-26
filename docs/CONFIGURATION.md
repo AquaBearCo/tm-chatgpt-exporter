@@ -24,7 +24,8 @@ The schema, defaults and validators are in `src/settings/schema.ts`.
 | `attachments` | `true` | |
 | `generatedFiles` | `true` | |
 | `listLimit` | `200` | 100 to 20000. Conversations listed before "Load more". |
-| `batchSize` | `100` | 10 to 100 conversations per download. JSON for the export folder is one file per chat instead. |
+| `batchSize` | `20` | 10 to 100 conversations that are fetched and then saved. In the export folder JSON is one file per chat, otherwise one ZIP per batch. |
+| `syncSince` | empty | `YYYY-MM-DD`. The bulk list and the sync go back to this day, in local time. Replaces `listLimit`. |
 | `saveToFolder` | `false` | |
 | `controlVisible` | `true` | |
 | `controlPosition` | `bottom-left` | `bottom-left`, `bottom-right` |

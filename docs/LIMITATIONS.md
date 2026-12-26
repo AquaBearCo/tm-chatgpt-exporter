@@ -7,6 +7,7 @@
 - The export folder needs Tampermonkey's Download Mode to be on, which is the default.
 - A sync covers the chats in ChatGPT's lists, with those in projects. Archived chats are not in them. Shared, temporary and Dot chats are saved with the export button.
 - A sync knows changes by the time ChatGPT gives in the list. A chat you exported with the button may be fetched once more by the next sync.
+- With a day in Go back to, a chat last changed before it is not listed. If a list is not sorted by the last change, the script reads all of it, which takes longer but misses nothing.
 - Only JSON archives are tracked. The list cannot tell which chats you have in other formats.
 - Tested with Firefox and Tampermonkey on Linux only. Not tested in Chrome, on Windows or on macOS.
 - The way to keep the original's data (see README) was tested by installing a build with the original's name and namespace over it, not by pasting into Tampermonkey's editor.
