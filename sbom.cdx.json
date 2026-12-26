@@ -5,8 +5,8 @@
   "metadata": {
     "component": {
       "type": "application",
-      "bom-ref": "chatgpt-exporter-patrick-fork@3.0.0",
-      "name": "chatgpt-exporter-patrick-fork",
+      "bom-ref": "chatgpt-exporter-ab-fork@3.0.0",
+      "name": "chatgpt-exporter-ab-fork",
       "version": "3.0.0",
       "licenses": [
         {

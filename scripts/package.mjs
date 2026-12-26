@@ -5,7 +5,7 @@ import JSZip from 'jszip'
 
 // 10 - Input
 const { title, version } = JSON.parse(readFileSync('package.json', 'utf8'))
-const FILE_NAME = 'ChatGPT-Exporter-Patrick-Fork'
+const FILE_NAME = 'ChatGPT-Exporter-AB-Fork'
 /** Tampermonkey's id of the script. Never change it: importing a later package then updates this one. */
 const UUID = 'b7d1c0de-3f0a-4c55-9e21-5a7c2f4e8d30'
 /** The same input gives the same ZIP */
@@ -13,7 +13,7 @@ const DATE = new Date('2026-12-26T00:00:00Z')
 
 // 20 - Tampermonkey's own export format: <name>.user.js and <name>.options.json
 const options = {
-    options: { check_for_updates: false },
+    options: { check_for_updates: true },
     settings: { enabled: true, position: 1 },
     meta: { name: title, uuid: UUID, modified: DATE.getTime() },
 }

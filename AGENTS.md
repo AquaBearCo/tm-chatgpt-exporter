@@ -7,6 +7,7 @@ Project conventions that the code does not make obvious. See `README.md` for set
 - `pnpm test` runs `tsc` and vitest. `vitest.config.ts` is standalone and does not load vite-plugin-monkey.
 - `node --test` does not work here. Use vitest, mock browser-only modules with `vi.mock` and stub `location` with `vi.stubGlobal`.
 - `pnpm test:browser` runs the built script in Firefox with Tampermonkey, against the mock site in `tests/browser/`. Build first. Run it after every change to exports, storage or mounting: the unit tests cannot see Firefox's sandbox.
+- Tampermonkey updates installed copies from `dist/` on `master`, when `@version` is higher. Push only tested builds there.
 - Never change `UUID` in `scripts/package.mjs`. Tampermonkey uses it to update the installed script.
 - `dist/`, `sbom.cdx.json` and `THIRD-PARTY-NOTICES.md` are build output and are committed. Rebuild before a commit that changes `src/`.
 

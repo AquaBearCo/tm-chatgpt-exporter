@@ -1,24 +1,27 @@
-# ChatGPT Exporter - Patrick Fork
+# ChatGPT Exporter - AB Fork
 
 A Tampermonkey userscript that archives ChatGPT conversations as complete JSON with their files.
-It is Patrick's English-only fork of [ChatGPT Exporter](https://github.com/pionxzh/chatgpt-exporter) 2.44.0 by pionxzh, under the same MIT license.
+It is the AB fork, English only, of [ChatGPT Exporter](https://github.com/pionxzh/chatgpt-exporter) 2.44.0 by pionxzh, under the same MIT license.
 
-Package to import: `dist/ChatGPT-Exporter-Patrick-Fork-3.0.0-tampermonkey.zip`
-The script alone: `dist/ChatGPT-Exporter-Patrick-Fork.user.js`
+**Install or update:** open this link in the browser that has Tampermonkey, and press Install:
+
+https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
 
 ## Install
 
-1. In Tampermonkey, turn off or delete every other ChatGPT Exporter, including `ChatGPT Exporter Local` 2.44.1.
-2. Open Tampermonkey > Dashboard > Utilities > Import from file, and choose the package. Do not unpack it.
-3. Press **Import**, then reload ChatGPT. The control is at the bottom left.
+1. In Tampermonkey, turn off or delete every other ChatGPT Exporter, including earlier builds of this fork.
+2. Open the link above and press **Install**.
+3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
 
-The bottom of the settings shows which version is running.
-The script never updates itself. `@updateURL` and `@downloadURL` are `none`.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.0.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
 ### Upgrade
 
-Import the newer package the same way. The settings and the export history stay.
-Settings do not carry over from 2.44.1, which has another name. The section below works for it too.
+Tampermonkey checks the link for a higher `@version` by itself. To update at once, open the link again.
+The settings and the export history stay. They do not carry over from builds with another name.
+To stop the checks, turn off "Check for updates" in the script's settings in Tampermonkey.
+
+To release: raise `version` in `package.json`, run the tests and the build, commit with `dist/`, and push to `master`.
 
 ### Keep the settings and export history of the original
 
@@ -26,7 +29,7 @@ Tampermonkey stores data per script, so a normal install starts with the default
 To take over the original's data:
 
 1. Open the original in Tampermonkey's editor and note its `@name` and `@namespace` lines.
-2. Replace the whole text with this script, put those two lines back, and save.
+2. Replace the whole text with this script, put those two lines back, set `@updateURL` and `@downloadURL` to `none`, and save.
 
 The settings are imported on the next page load. The original's own values are not changed or deleted.
 

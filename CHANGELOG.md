@@ -4,7 +4,8 @@ The history of the original is in `upstream/CHANGELOG.md`.
 
 ## 3.0.0
 
-- Renamed to ChatGPT Exporter - Patrick Fork, with its own version numbers. Tampermonkey treats it as a new script.
+- Renamed to ChatGPT Exporter - AB Fork, with its own version numbers. Tampermonkey treats it as a new script.
+- Installs and updates from this fork's GitHub repository, never from the original's.
 - A package that Tampermonkey imports directly, made by every build.
 - The settings show the name and version.
 - The archive format, its schema names and version 1.0.0 stay the same.

@@ -4,6 +4,8 @@ import monkey from 'vite-plugin-monkey'
 import packageJson from './package.json' with { type: 'json' }
 import { sbom } from './scripts/sbom-plugin'
 
+const SCRIPT_URL = 'https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js'
+
 // https://vitejs.dev/config/
 export default defineConfig({
     plugins: [
@@ -17,7 +19,7 @@ export default defineConfig({
             userscript: {
                 'name': packageJson.title,
                 'author': packageJson.author,
-                // Its own identity, so it never updates or gets replaced by the original script
+                // Its own identity, so it never gets replaced by the original script
                 'namespace': packageJson.name,
                 'version': packageJson.version,
                 'description': packageJson.description,
@@ -38,14 +40,15 @@ export default defineConfig({
                     'https://chat.openai.com/backend-api/*',
                 ],
                 'noframes': true,
-                // Tampermonkey takes `none` as "never check for updates"
-                'updateURL': 'none',
-                'downloadURL': 'none',
+                // Our own repository, never the original's. A push to master with a
+                // higher version is an update for every installed copy.
+                'updateURL': SCRIPT_URL,
+                'downloadURL': SCRIPT_URL,
                 'icon': 'https://chatgpt.com/favicon.ico',
                 'run-at': 'document-end',
             },
             build: {
-                fileName: 'ChatGPT-Exporter-Patrick-Fork.user.js',
+                fileName: 'ChatGPT-Exporter-AB-Fork.user.js',
                 // Serialized into the bundle and run in the page, so it must be self-contained.
                 cssSideEffects: (css: string) => {
                     const style = document.createElement('style')

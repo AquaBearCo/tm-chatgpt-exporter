@@ -1,5 +1,5 @@
 /* oxlint-disable no-console */
-// Acceptance tests of dist/ChatGPT-Exporter-Patrick-Fork.user.js in a real Firefox with
+// Acceptance tests of dist/ChatGPT-Exporter-AB-Fork.user.js in a real Firefox with
 // the real Tampermonkey, against a synthetic chatgpt.com. Run setup.sh first.
 //
 //   node tests/browser/run.mjs            headless
@@ -14,9 +14,9 @@ import { FILES, PLAIN_ID, RICH_ID, bulkId } from './fixtures.mjs'
 import { startServer } from './server.mjs'
 
 // 10 - Setup
-const SCRIPT = readFileSync('dist/ChatGPT-Exporter-Patrick-Fork.user.js', 'utf8')
+const SCRIPT = readFileSync('dist/ChatGPT-Exporter-AB-Fork.user.js', 'utf8')
 const { title: NAME, version: VERSION } = JSON.parse(readFileSync('package.json', 'utf8'))
-const PACKAGE = `dist/ChatGPT-Exporter-Patrick-Fork-${VERSION}-tampermonkey.zip`
+const PACKAGE = `dist/ChatGPT-Exporter-AB-Fork-${VERSION}-tampermonkey.zip`
 const HOST = '#chatgpt-exporter-local'
 const chatUrl = id => `https://chatgpt.com/c/${id}`
 const shots = join(DIR, 'screenshots')

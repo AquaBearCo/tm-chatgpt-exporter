@@ -2,7 +2,9 @@
 
 ## 3.0.0
 
-3.0.0 changes the name, the version, the package and one line in the settings. The export code is the same as in 2.44.1.
+The import and the live check were done on the same code under its earlier name, Patrick Fork. Installing and updating from GitHub was not tried in Tampermonkey.
+
+3.0.0 changes the name, the update address, the version, the package and one line in the settings. The export code is the same as in 2.44.1.
 
 | Check | Result |
 |---|---|
