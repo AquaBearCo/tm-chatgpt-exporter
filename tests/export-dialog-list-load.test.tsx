@@ -110,7 +110,7 @@ async function openDialog() {
     const { ExportDialog } = await import('../src/ui/ExportDialog')
     await act(async () => {
         render(
-            <ExportDialog format="markdown" open onOpenChange={() => {}} />,
+            <ExportDialog open onOpenChange={() => {}} />,
             host,
         )
     })
@@ -456,7 +456,7 @@ describe('export All conversation-list load', () => {
         expect(document.body.querySelector('.ce-load-more button')).toBeNull()
     })
 
-    it.each(['Archive', 'Delete'])('resumes at the corrected offset after %s', async (action) => {
+    it.each(['Archive chats', 'Delete chats'])('resumes at the corrected offset after %s', async (action) => {
         const first = Array.from({ length: 100 }, (_, i) => item(`a${i}`))
         const second = Array.from({ length: 100 }, (_, i) => item(`b${i}`))
         const fetchMock = stubApi({
@@ -498,7 +498,7 @@ describe('export All conversation-list load', () => {
         await openDialog()
         const selected = conversationTitles()[0]
         await checkFirstConversation()
-        await act(async () => button('Delete').click())
+        await act(async () => button('Delete chats').click())
         await act(async () => {
             await vi.waitFor(() => expect(alert).toHaveBeenCalled())
         })
@@ -528,7 +528,7 @@ describe('export All conversation-list load', () => {
         const box = hiddenRow.querySelector('input[type="checkbox"]') as HTMLInputElement
         box.checked = true
         await fire(box)
-        await act(async () => button('Delete').click())
+        await act(async () => button('Delete chats').click())
         await act(async () => {
             await vi.waitFor(() => expect(alert).toHaveBeenCalled())
         })
@@ -739,7 +739,7 @@ describe('export All conversation-list load', () => {
         vi.stubGlobal('alert', vi.fn())
         await openDialog()
         await checkFirstConversation()
-        await act(async () => button('Delete').click())
+        await act(async () => button('Delete chats').click())
         await flush()
         await act(async () => button('Cancel').click())
         await flush()

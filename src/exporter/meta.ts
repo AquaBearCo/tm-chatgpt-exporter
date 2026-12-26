@@ -1,7 +1,8 @@
 import { DOT_CHAT_ID_PREFIX } from '../dot'
-import { dateStr, timestamp, unixTimestampToISOString } from '../utils/utils'
+import { plainChatId } from '../utils/download'
+import { dateStr, unixTimestampToISOString } from '../utils/utils'
 import type { ConversationResult } from '../api'
-import type { ExportMeta } from '../ui/SettingContext'
+import type { ExportMeta } from '../settings/schema'
 
 export function getConversationSource(baseUrl: string, id: string) {
     return id.startsWith(DOT_CHAT_ID_PREFIX)
@@ -10,14 +11,16 @@ export function getConversationSource(baseUrl: string, id: string) {
 }
 
 export function getMetaVariables(
-    { title, model, modelSlug, createTime, updateTime }: ConversationResult,
+    { id, title, model, modelSlug, createTime, updateTime }: ConversationResult,
     source: string,
-    date = dateStr(),
+    exportedAt = new Date(),
 ): Record<string, string> {
     return {
         title,
-        date,
-        timestamp: timestamp(),
+        chat_id: plainChatId(id),
+        date: dateStr(exportedAt),
+        // ISO 8601 here. In a file name the colons have to go.
+        timestamp: exportedAt.toISOString(),
         source,
         model,
         model_name: modelSlug,

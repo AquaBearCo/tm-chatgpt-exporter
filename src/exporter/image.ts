@@ -1,13 +1,18 @@
-import type { SnapdomPlugin, snapdom } from '@zumer/snapdom'
-import i18n from '../i18n'
-import { checkIfConversationStarted, getChatIdFromUrl } from '../page'
+import { snapdom } from '@zumer/snapdom'
+import JSZip from 'jszip'
+import type { SnapdomPlugin } from '@zumer/snapdom'
+import { t } from '../messages'
+import { getChatIdFromUrl } from '../page'
+import { getSettings } from '../settings/store'
+import { readBytes } from '../utils/bytes'
 import { getBase64FromImg } from '../utils/dom'
 import { downloadFile, getFileNameWithFormat } from '../utils/download'
 import { Effect } from '../utils/effect'
 import { dropRemoteFontFaces } from '../utils/fontFaces'
-import { createZip, getSnapdom } from '../utils/libraries'
 import { encodePng } from '../utils/png'
 import { getColorScheme, sleep } from '../utils/utils'
+import type { ExportOutcome } from './current'
+import { ExportError, assertConversationStarted, getCurrentTitle } from './current'
 import { escapeHtml } from './htmlTemplate'
 
 const MAX_SCREENSHOT_DIMENSION = 16_000
@@ -439,6 +444,7 @@ async function prepareRedesignedThread(threadEl: HTMLElement, effect: Effect, is
 
     const backgroundColor = getSurfaceColor(threadEl, isDarkMode ? '#212121' : '#fff')
 
+    const warnings: string[] = []
     const position = createScrollPosition(scrollRoot)
 
     // Loading history grows the list above the viewport, so restore the
@@ -463,7 +469,7 @@ async function prepareRedesignedThread(threadEl: HTMLElement, effect: Effect, is
         await sleep(500)
     }
     if (threadEl.querySelector(HISTORY_SPINNER_SELECTOR)) {
-        console.warn('[ChatGPT Exporter:screenshot] history is still loading; exporting the loaded part')
+        warnings.push(t('Screenshot History Missing'))
     }
 
     // Walk down and clone each turn while it is mounted. Mounted turns form
@@ -586,7 +592,7 @@ async function prepareRedesignedThread(threadEl: HTMLElement, effect: Effect, is
     await inlineExternalImages(staticThread, isDarkMode)
     await sleep(100)
 
-    return { screenshotEls: splitIntoParts(staticThread, effect), backgroundColor }
+    return { screenshotEls: splitIntoParts(staticThread, effect), backgroundColor, warnings }
 }
 
 /** Most image viewers cannot open a PNG taller than 32k or 64k pixels. */
@@ -635,6 +641,8 @@ interface ScreenshotSource {
     /** One element per output image. */
     screenshotEls: HTMLElement[]
     backgroundColor: string
+    /** What is missing from the images */
+    warnings: string[]
 }
 
 async function prepareLegacyThread(effect: Effect, isDarkMode: boolean): Promise<ScreenshotSource | null> {
@@ -729,6 +737,7 @@ async function prepareLegacyThread(effect: Effect, isDarkMode: boolean): Promise
     // distant turns mounted at the same time, so the clones become our stable
     // capture source.
     const turnSnapshots = new Map<string, HTMLElement>()
+    let missingTurns = 0
     if (scrollRoot && turnContainerIds.length > 0) {
         for (const turnContainerId of turnContainerIds) {
             for (let pass = 0; pass < 10; pass++) {
@@ -747,6 +756,7 @@ async function prepareLegacyThread(effect: Effect, isDarkMode: boolean): Promise
             }
 
             if (!turnSnapshots.has(turnContainerId)) {
+                missingTurns++
                 const placeholder = Array.from(threadEl.querySelectorAll<HTMLElement>('[data-turn-id-container][data-is-intersecting]'))
                     .find(element => element.dataset.turnIdContainer === turnContainerId)
                 if (placeholder) turnSnapshots.set(turnContainerId, placeholder.cloneNode(true) as HTMLElement)
@@ -787,16 +797,16 @@ async function prepareLegacyThread(effect: Effect, isDarkMode: boolean): Promise
         await sleep(100)
     }
 
-    return { screenshotEls: [screenshotEl], backgroundColor: isDarkMode ? '#212121' : '#fff' }
+    return {
+        screenshotEls: [screenshotEl],
+        backgroundColor: isDarkMode ? '#212121' : '#fff',
+        warnings: missingTurns > 0 ? [t('Screenshot Turns Missing', { n: missingTurns })] : [],
+    }
 }
 
-export async function exportToPng(fileNameFormat: string) {
-    if (!checkIfConversationStarted()) {
-        alert(i18n.t('Please start a conversation first'))
-        return false
-    }
-    // renderPng swallows capture errors, so check before touching the page
-    getSnapdom()
+export async function exportToPng(): Promise<ExportOutcome> {
+    assertConversationStarted()
+    const exportedAt = new Date()
 
     const effect = new Effect()
     const isDarkMode = getColorScheme() === 'dark'
@@ -809,42 +819,43 @@ export async function exportToPng(fileNameFormat: string) {
         : await prepareLegacyThread(effect, isDarkMode)
     if (!source) {
         effect.dispose()
-        alert(i18n.t('Failed to export to PNG. Failed to find the element node.'))
-        return false
+        throw new ExportError(t('Screenshot No Thread'))
     }
-    const { screenshotEls, backgroundColor } = source
+    const { screenshotEls, backgroundColor, warnings } = source
 
     const pngs: Blob[] = []
     for (const screenshotEl of screenshotEls) {
         const png = await renderPng(screenshotEl, effect, backgroundColor)
         if (!png) {
             effect.dispose()
-            alert('Failed to export to PNG. This might be caused by the size of the conversation. Please try to export a smaller conversation.')
-            return false
+            throw new ExportError(t('Screenshot Failed'))
         }
         pngs.push(png)
     }
     effect.dispose()
 
-    const chatId = getChatIdFromUrl() || undefined
-    const fileName = getFileNameWithFormat(fileNameFormat, 'png', { chatId })
+    const { filenameFormat } = getSettings()
+    const chatId = getChatIdFromUrl() ?? ''
+    const values = { title: getCurrentTitle(chatId), chatId, exportedAt }
+    const fileName = getFileNameWithFormat(filenameFormat, 'png', values)
     if (pngs.length === 1) {
         downloadFile(fileName, 'image/png', pngs[0])
-        return true
+        return { fileName, warnings }
     }
 
-    const zip = createZip()
+    const zip = new JSZip()
     const baseName = fileName.replace(/\.png$/, '')
     const digits = String(pngs.length).length
     pngs.forEach((png, index) => {
-        zip.file(`${baseName}-${String(index + 1).padStart(digits, '0')}.png`, png)
+        zip.file(`${baseName}-${String(index + 1).padStart(digits, '0')}.png`, readBytes(png))
     })
     // PNGs are already compressed.
     // A DOS-made zip makes macOS `unzip` garble non-ASCII file names
     const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE', platform: 'UNIX' })
-    downloadFile(getFileNameWithFormat(fileNameFormat, 'zip', { chatId }), 'application/zip', blob)
+    const zipName = getFileNameWithFormat(filenameFormat, 'zip', values)
+    downloadFile(zipName, 'application/zip', blob)
 
-    return true
+    return { fileName: zipName, warnings }
 }
 
 async function renderPng(screenshotEl: HTMLElement, effect: Effect, backgroundColor: string): Promise<Blob | null> {
@@ -864,7 +875,7 @@ async function renderPng(screenshotEl: HTMLElement, effect: Effect, backgroundCo
 
     let capture: Awaited<ReturnType<typeof snapdom>> | null = null
     try {
-        capture = await getSnapdom()(screenshotEl, {
+        capture = await snapdom(screenshotEl, {
             embedFonts: true,
             // Keep text from re-wrapping and clipping under font fallback.
             reconcile: true,

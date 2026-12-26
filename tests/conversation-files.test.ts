@@ -1,22 +1,23 @@
 import JSZip from 'jszip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiConversationWithId } from '../src/api'
-import type { SkippedFile } from '../src/utils/conversationFiles'
+import type { ApiConversationWithId, SkippedFile } from '../src/api'
+import type { Settings } from '../src/settings/schema'
 
 const downloadFile = vi.hoisted(() => vi.fn())
-const settings = vi.hoisted(() => ({ filesEnabled: false }))
+const settings = vi.hoisted(() => ({} as Partial<Settings>))
 
 // The userscript client touches `document` and constants read `location` at import time.
 vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { cookie: '', documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({}))
 vi.mock('../src/temporaryChat', () => ({}))
-vi.mock('../src/utils/storage', () => ({
-    ScriptStorage: { get: (key: string) => key === 'exporter:enable_files' ? settings.filesEnabled : null },
-}))
+vi.mock('../src/settings/store', async () => {
+    const { DEFAULT_SETTINGS } = await import('../src/settings/schema')
+    return { getSettings: () => ({ ...DEFAULT_SETTINGS, ...settings }) }
+})
 vi.mock('../src/utils/download', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/download')>(),
     downloadFile,
@@ -82,7 +83,6 @@ vi.stubGlobal('fetch', fetchMock)
 
 const { saveConversationFiles } = await import('../src/utils/conversationFiles')
 const { exportAllToMarkdown } = await import('../src/exporter/markdown')
-const { exportAllToJson } = await import('../src/exporter/json')
 
 function message(id: string, role: string, parts: unknown[], metadata: object = {}) {
     return {
@@ -196,18 +196,18 @@ describe('saveConversationFiles', () => {
 
 describe('exports with files', () => {
     beforeEach(() => {
-        settings.filesEnabled = true
+        Object.assign(settings, { attachments: true, generatedFiles: true })
         downloadFile.mockClear()
     })
 
-    async function exportZip(exportAll: typeof exportAllToMarkdown) {
-        await exportAll('{title}', [conversation(['[the report](sandbox:/mnt/data/report.docx)'])])
+    async function exportZip() {
+        await exportAllToMarkdown({ format: '{title}', conversations: [conversation(['[the report](sandbox:/mnt/data/report.docx)'])] })
         const [, , blob] = downloadFile.mock.calls[0]
         return JSZip.loadAsync(await blob.arrayBuffer())
     }
 
     it('puts the files in the Markdown zip and links them', async () => {
-        const zip = await exportZip(exportAllToMarkdown)
+        const zip = await exportZip()
 
         expect(await zip.file('files/file_upload/notes.pdf')?.async('string')).toBe('pdf bytes')
         expect(await zip.file('files/file_report/report.docx')?.async('string')).toBe('report v1')
@@ -216,28 +216,29 @@ describe('exports with files', () => {
         expect(markdown).toContain('[the report](files/file_report/report.docx)')
     })
 
-    it('puts the files in the JSON zip', async () => {
-        const zip = await exportZip(exportAllToJson)
+    it('saves only uploads when generated files are off', async () => {
+        settings.generatedFiles = false
+        const zip = await exportZip()
 
-        expect(await zip.file('files/file_upload/notes.pdf')?.async('string')).toBe('pdf bytes')
-        const json = JSON.parse(await zip.file('chat.json')!.async('string'))
-        expect(json.mapping.m0.message.metadata.attachments[0].export_path).toBe('files/file_upload/notes.pdf')
+        expect(zip.file('files/file_upload/notes.pdf')).not.toBeNull()
+        expect(zip.file(/^files\/file_report/)).toHaveLength(0)
     })
 
     it('reports the files it could not save with the batch result', async () => {
-        const result = await exportAllToJson('{title}', [conversation(['[gone](sandbox:/mnt/data/gone.pdf)'])])
+        const result = await exportAllToMarkdown({ format: '{title}', conversations: [conversation(['[gone](sandbox:/mnt/data/gone.pdf)'])] })
 
         expect(result.succeeded).toHaveLength(1)
+        expect(result.partialIds).toEqual(['chat'])
         expect(result.skippedFiles).toEqual([
             { conversationId: 'chat', title: 'chat', fileName: 'gone.pdf', reason: 'ace_pod_expired' },
         ])
     })
 
-    it('downloads nothing when the setting is off', async () => {
-        settings.filesEnabled = false
+    it('downloads nothing when both settings are off', async () => {
+        Object.assign(settings, { attachments: false, generatedFiles: false })
         fetchMock.mockClear()
 
-        const zip = await exportZip(exportAllToMarkdown)
+        const zip = await exportZip()
 
         expect(zip.file(/^files\//)).toHaveLength(0)
         expect(fetchMock).not.toHaveBeenCalled()

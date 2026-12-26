@@ -1,22 +1,11 @@
 import { GM_setClipboard } from 'vite-plugin-monkey/dist/client'
 
-export function copyToClipboard(text: string) {
+/** Rejects when the browser refuses, so the caller does not report a copy that never happened */
+export async function copyToClipboard(text: string): Promise<void> {
     // Long exports can finish after the browser's click activation expires.
     if (typeof GM_setClipboard === 'function') {
         GM_setClipboard(text, 'text')
         return
     }
-
-    try {
-        // for modern browsers
-        navigator.clipboard.writeText(text)
-    }
-    catch {
-        const textarea = document.createElement('textarea')
-        textarea.value = text
-        document.body.appendChild(textarea)
-        textarea.select()
-        document.execCommand('copy')
-        document.body.removeChild(textarea)
-    }
+    await navigator.clipboard.writeText(text)
 }

@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
     snapdom: vi.fn(),
     downloadFile: vi.fn(),
-    alert: vi.fn(),
 }))
 
 vi.mock('@zumer/snapdom', () => ({ snapdom: mocks.snapdom }))
 vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
+vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
 vi.mock('../src/utils/download', () => ({
     downloadFile: mocks.downloadFile,
     getFileNameWithFormat: (_format: string, ext: string) => `conversation.${ext}`,
@@ -54,7 +54,6 @@ function mountThread(name: string, hidden = false) {
 
 beforeEach(() => {
     vi.clearAllMocks()
-    vi.stubGlobal('alert', mocks.alert)
     document.documentElement.setAttribute('data-theme', 'light')
     Object.defineProperty(document, 'fonts', {
         configurable: true,
@@ -97,20 +96,26 @@ describe('png conversation selection', () => {
     it('exports a visible redesigned conversation and restores the page', async () => {
         const scrollRoot = mountThread('active')
 
-        expect(await exportToPng('{title}')).toBe(true)
+        expect(await exportToPng()).toEqual({ fileName: 'conversation.png', warnings: [] })
 
         expect(mocks.snapdom).toHaveBeenCalledTimes(1)
         expect(mocks.snapdom.mock.calls[0][0].textContent).toContain('active message')
         expect(mocks.downloadFile).toHaveBeenCalledOnce()
-        expect(mocks.alert).not.toHaveBeenCalled()
         expect(scrollRoot.scrollTop).toBe(120)
         expect(document.querySelector('[data-chatgpt-exporter-screenshot-root]')).toBeNull()
+    })
+
+    it('says so when older messages never finish loading', async () => {
+        const scrollRoot = mountThread('active')
+        scrollRoot.firstElementChild!.insertAdjacentHTML('afterbegin', '<div><div role="status"></div></div>')
+
+        expect(await exportToPng()).toEqual({ fileName: 'conversation.png', warnings: ['Screenshot History Missing'] })
     })
 
     it('uses specific local CJK font faces for each screenshot weight', async () => {
         mountThread('active')
 
-        expect(await exportToPng('{title}')).toBe(true)
+        expect(await exportToPng()).toEqual({ fileName: 'conversation.png', warnings: [] })
 
         const captured = mocks.snapdom.mock.calls[0][0] as HTMLElement
         const css = captured.querySelector(':scope > style')?.textContent
@@ -124,14 +129,13 @@ describe('png conversation selection', () => {
         mountThread('cached', true)
         const scrollRoot = mountThread('active')
 
-        expect(await exportToPng('{title}')).toBe(true)
+        expect(await exportToPng()).toEqual({ fileName: 'conversation.png', warnings: [] })
 
         expect(mocks.snapdom).toHaveBeenCalledTimes(1)
         const captured = mocks.snapdom.mock.calls[0][0] as HTMLElement
         expect(captured.textContent).toContain('active message')
         expect(captured.textContent).not.toContain('cached message')
         expect(mocks.downloadFile).toHaveBeenCalledOnce()
-        expect(mocks.alert).not.toHaveBeenCalled()
         expect(scrollRoot.scrollTop).toBe(120)
         expect(document.querySelector('[data-chatgpt-exporter-screenshot-root]')).toBeNull()
     })
@@ -139,11 +143,10 @@ describe('png conversation selection', () => {
     it('does not export a cached hidden conversation when there is no active thread', async () => {
         mountThread('cached', true)
 
-        expect(await exportToPng('{title}')).toBe(false)
+        await expect(exportToPng()).rejects.toThrow('Please start a conversation first')
 
         expect(mocks.snapdom).not.toHaveBeenCalled()
         expect(mocks.downloadFile).not.toHaveBeenCalled()
-        expect(mocks.alert).toHaveBeenCalledWith('Please start a conversation first')
         expect(document.querySelector('[data-chatgpt-exporter-screenshot-root]')).toBeNull()
     })
 
@@ -157,12 +160,11 @@ describe('png conversation selection', () => {
             </div>
         `
 
-        expect(await exportToPng('{title}')).toBe(true)
+        expect(await exportToPng()).toEqual({ fileName: 'conversation.png', warnings: [] })
 
         expect(mocks.snapdom).toHaveBeenCalledTimes(1)
         expect(mocks.snapdom.mock.calls[0][0].textContent).toContain('Assistant message')
         expect(mocks.downloadFile).toHaveBeenCalledOnce()
-        expect(mocks.alert).not.toHaveBeenCalled()
         expect(document.querySelector('[data-chatgpt-exporter-screenshot-root]')).toBeNull()
     })
 })
@@ -198,13 +200,13 @@ describe('png CJK metrics', () => {
     function exportWithFont() {
         mountThread('active')
         document.querySelector<HTMLElement>('[data-chatgpt-conversation-selection-target]')!.style.fontFamily = 'system-ui'
-        return exportToPng('{title}')
+        return exportToPng()
     }
 
     it('keeps the page font when the image lays out CJK text at the page width', async () => {
         stubProbeImage(800)
 
-        expect(await exportWithFont()).toBe(true)
+        expect((await exportWithFont()).fileName).toBe('conversation.png')
 
         const captured = mocks.snapdom.mock.calls[0][0] as HTMLElement
         expect(captured.style.fontFamily).not.toContain('chatgpt-exporter-cjk')
@@ -213,7 +215,7 @@ describe('png CJK metrics', () => {
     it('swaps in the untracked CJK face when the image lays out CJK text wider', async () => {
         stubProbeImage(808.5)
 
-        expect(await exportWithFont()).toBe(true)
+        expect((await exportWithFont()).fileName).toBe('conversation.png')
 
         const captured = mocks.snapdom.mock.calls[0][0] as HTMLElement
         expect(captured.style.fontFamily).toContain('chatgpt-exporter-cjk')

@@ -42,11 +42,7 @@ interface DotHistoryPage {
     prev_cursor?: string | null
 }
 
-/**
- * An export error to show the user. The message is an English translation
- * key, and the menu translates it. This keeps i18n, which loads the
- * userscript storage, out of api.ts and this module.
- */
+/** An export error whose message is written for the user */
 export class DotExportError extends Error {}
 
 export async function loadDotConversation(
@@ -100,6 +96,8 @@ export async function loadDotConversation(
     }
     catch (error) {
         if (error instanceof DotExportError) throw error
+        // The rate limit and cancellation handling need the original error
+        if (error instanceof Error && ['RateLimitError', 'AbortError'].includes(error.name)) throw error
         throw new DotExportError('Could not load the full Dot conversation history.', { cause: error })
     }
 }

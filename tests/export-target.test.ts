@@ -10,7 +10,7 @@ vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: globalThis }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true }))
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
@@ -19,7 +19,7 @@ vi.mock('../src/utils/download', async importOriginal => ({
     downloadFile,
 }))
 
-const { canSaveToFolder, downloadZip, pickExportFolder, withChatId, writeFileToFolder } = await import('../src/utils/exportTarget')
+const { canSaveToFolder, pickExportFolder, runBatchExport, withChatId, writeFileToFolder } = await import('../src/utils/exportTarget')
 const { exportAllToMarkdown } = await import('../src/exporter/markdown')
 
 /** An in-memory folder with the parts of `FileSystemDirectoryHandle` the export uses */
@@ -44,12 +44,6 @@ function fakeFolder(options: { failOn?: string } = {}) {
         }),
     }) as unknown as FileSystemDirectoryHandle
     return { root: directory(''), files, aborted }
-}
-
-function zipOf(entries: Record<string, string>) {
-    const zip = new JSZip()
-    for (const [path, content] of Object.entries(entries)) zip.file(path, content)
-    return zip
 }
 
 afterEach(() => {
@@ -87,10 +81,17 @@ describe('saving to a folder', () => {
     })
 
     it('downloads a ZIP otherwise', async () => {
-        await downloadZip(zipOf({ 'a.md': 'text' }), 'chatgpt.zip')
+        await runBatchExport({
+            format: '{title}',
+            conversations: [{ id: 'a', title: 'a' } as ApiConversationWithId],
+            extWithDot: '.md',
+            kind: 'markdown',
+            exportedAt: new Date('2026-12-26T00:12:47Z'),
+            buildConversation: () => ({ fileName: 'a.md', content: 'text' }),
+        })
 
         const [name, type, blob] = downloadFile.mock.calls[0]
-        expect([name, type]).toEqual(['chatgpt.zip', 'application/zip'])
+        expect([name, type]).toEqual(['ChatGPT_20261226_001247_BULK-markdown.zip', 'application/zip'])
         const zip = await JSZip.loadAsync(await (blob as Blob).arrayBuffer())
         expect(await zip.file('a.md')!.async('string')).toBe('text')
     })
@@ -99,7 +100,7 @@ describe('saving to a folder', () => {
         const conversation = JSON.parse(readFileSync(new URL('./fixtures/canvas-document-rewrite.json', import.meta.url), 'utf8')) as ApiConversationWithId
         const folder = fakeFolder()
 
-        await exportAllToMarkdown(withChatId('ChatGPT-{title}'), [conversation], [], undefined, 1, 1, { kind: 'folder', directory: folder.root })
+        await exportAllToMarkdown({ format: withChatId('ChatGPT-{title}'), conversations: [conversation], target: { kind: 'folder', directory: folder.root } })
 
         expect([...folder.files.keys()]).toEqual([`ChatGPT-${conversation.title}-${conversation.id}.md`])
         expect(folder.files.get(`ChatGPT-${conversation.title}-${conversation.id}.md`)).toContain('question 1')

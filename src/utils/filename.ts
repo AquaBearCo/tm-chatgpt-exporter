@@ -44,6 +44,8 @@ export function truncateName(text: string, maxLength: number, maxBytes: number):
 /** Makes `name` safe as one path component on every OS and in Chromium's File System Access API */
 export function sanitizeFileName(name: string): string {
     const cleaned = name
+        // One form for accented letters, which macOS and other systems store differently
+        .normalize('NFC')
         .replace(/[\t\n\v\f\r]/g, ' ')
         .replace(INVISIBLE_RE, '')
         .replace(/\s+/g, ' ')
@@ -51,9 +53,11 @@ export function sanitizeFileName(name: string): string {
     return sanitize(cleaned).trimStart()
 }
 
-/** Sanitizes the `{title}` of a file name format */
+/** Sanitizes the `{title}` of a file name format. Words are joined with hyphens. */
 export function sanitizeTitle(title: string): string {
-    return sanitizeFileName(title).replace(/\s+/g, '_')
+    return sanitizeFileName(title)
+        .replace(/[\s-]+/g, '-')
+        .replace(/^-|-$/g, '')
 }
 
 /**

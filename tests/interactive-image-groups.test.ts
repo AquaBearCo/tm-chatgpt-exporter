@@ -10,7 +10,7 @@ vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true }))
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
@@ -27,7 +27,7 @@ const { exportAllToMarkdown } = await import('../src/exporter/markdown')
 
 async function exportMarkdown(conversation: ApiConversationWithId): Promise<string> {
     downloadFile.mockClear()
-    await exportAllToMarkdown('{title}', [conversation])
+    await exportAllToMarkdown({ format: '{title}', conversations: [conversation] })
     const [, , blob] = downloadFile.mock.calls[0]
     const zip = await JSZip.loadAsync(await blob.arrayBuffer())
     return Object.values(zip.files)[0].async('string')

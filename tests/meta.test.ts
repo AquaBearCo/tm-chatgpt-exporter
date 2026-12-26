@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { getMetaVariables, resolveMetaList } from '../src/exporter/meta'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConversationResult } from '../src/api'
+
+vi.mock('vite-plugin-monkey/dist/client', () => ({}))
+const { getMetaVariables, resolveMetaList } = await import('../src/exporter/meta')
 
 const conversation = {
     id: 'chat-id',
@@ -12,12 +14,13 @@ const conversation = {
     conversationNodes: [],
 } as unknown as ConversationResult
 
-const variables = getMetaVariables(conversation, 'https://chatgpt.com/c/chat-id', '2026-09-23')
+const variables = getMetaVariables(conversation, 'https://chatgpt.com/c/chat-id', new Date('2026-09-23T04:05:06Z'))
 
 describe('getMetaVariables', () => {
     it('exposes every variable listed in the settings dialog', () => {
         expect(variables).toMatchObject({
             title: 'Metadata test',
+            chat_id: 'chat-id',
             date: '2026-09-23',
             source: 'https://chatgpt.com/c/chat-id',
             model: 'GPT-5',
@@ -25,7 +28,7 @@ describe('getMetaVariables', () => {
             create_time: '1970-01-01T00:00:01.000Z',
             update_time: '',
         })
-        expect(variables.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/)
+        expect(variables.timestamp).toBe('2026-09-23T04:05:06.000Z')
     })
 })
 

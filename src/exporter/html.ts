@@ -1,85 +1,82 @@
-import { fetchConversation, getCurrentChatId, getFileAttachmentNames, processConversation, shouldSkipMessageInExport, withImageAssets } from '../api'
-import { KEY_SOURCES_ENABLED, KEY_THINKING_ENABLED, KEY_TIMESTAMP_24H, KEY_TIMESTAMP_ENABLED, KEY_TIMESTAMP_HTML, baseUrl } from '../constants'
-import i18n from '../i18n'
-import { checkIfConversationStarted, getUserAvatar } from '../page'
+import { getFileAttachmentNames, processConversation, shouldSkipMessageInExport, withImageAssets } from '../api'
+import { baseUrl } from '../constants'
+import { t } from '../messages'
+import { getUserAvatar } from '../page'
+import { getSettings } from '../settings/store'
 import templateHtml from '../template.html?raw'
-import { checkIfTemporaryChatIsExportable } from '../temporaryChat'
 import { transformContentReferences } from '../utils/citations'
-import { buildZipFileName, downloadFile, getFileNameWithFormat } from '../utils/download'
+import { downloadFile, getFileNameWithFormat } from '../utils/download'
 import { runBatchExport } from '../utils/exportTarget'
 import { protectMath, toBracketDelimiters } from '../utils/latex'
 import { toHtml } from '../utils/markdown'
-import { ScriptStorage } from '../utils/storage'
+import { retryRateLimited } from '../utils/retry'
 import { standardizeLineBreaks } from '../utils/text'
-import { dateStr, getColorScheme } from '../utils/utils'
+import { clockTime, dateStr, getColorScheme } from '../utils/utils'
 import { transformAuthor } from '../utils/author'
-import type { ApiConversationWithId, ConversationNodeMessage, ConversationResult, ThinkingContent } from '../api'
-import type { BatchExportResult, ExportTarget } from '../utils/exportTarget'
-import type { ExportMeta } from '../ui/SettingContext'
-import type { PartInfo } from '../utils/download'
+import type { ConversationNodeMessage, ConversationResult, SkippedFile, ThinkingContent } from '../api'
+import type { BatchContext, BatchExportResult } from '../utils/exportTarget'
+import type { ExportMeta } from '../settings/schema'
+import type { ExportControl, ExportOutcome } from './current'
+import { fileWarnings, loadCurrentConversation, waitStatus } from './current'
 import { escapeHtml, fillTemplate, metaDetailsHtml } from './htmlTemplate'
 import { getConversationSource, getMetaVariables, resolveMetaList } from './meta'
 
-export async function exportToHtml(fileNameFormat: string, metaList: ExportMeta[]) {
-    if (!checkIfConversationStarted()) {
-        alert(i18n.t('Please start a conversation first'))
-        return false
-    }
-
-    if (!checkIfTemporaryChatIsExportable()) {
-        alert(i18n.t('Temporary chat could not be captured'))
-        return false
-    }
-
+export async function exportToHtml(control: ExportControl = {}): Promise<ExportOutcome> {
+    const settings = getSettings()
+    const { chatId, conversation: loaded, exportedAt, warnings } = await loadCurrentConversation(control)
     const userAvatar = await getUserAvatar()
+    const skippedFiles: SkippedFile[] = []
+    const rawConversation = await retryRateLimited(() => withImageAssets(loaded, skippedFiles), waitStatus(control))
+    const conversation = processConversation(rawConversation, { enableThinking: settings.thinking, canvasLabels: t })
+    const html = conversationToHtml(conversation, userAvatar, settings.metadata ? settings.metadataFields : [], exportedAt)
 
-    const chatId = await getCurrentChatId()
-    const rawConversation = await withImageAssets(await fetchConversation(chatId))
-    const enableThinking = ScriptStorage.get<boolean>(KEY_THINKING_ENABLED) ?? false
-    const conversation = processConversation(rawConversation, { enableThinking, canvasLabels: i18n.t })
-    const html = conversationToHtml(conversation, userAvatar, metaList)
-
-    const fileName = getFileNameWithFormat(fileNameFormat, 'html', { title: conversation.title, chatId, createTime: conversation.createTime, updateTime: conversation.updateTime })
+    const fileName = getFileNameWithFormat(settings.filenameFormat, 'html', {
+        title: loaded.title,
+        chatId,
+        createTime: conversation.createTime,
+        updateTime: conversation.updateTime,
+        exportedAt,
+    })
+    control.signal?.throwIfAborted()
     downloadFile(fileName, 'text/html', standardizeLineBreaks(html))
 
-    return true
+    return { fileName, warnings: [...warnings, ...fileWarnings(skippedFiles)] }
 }
 
-export async function exportAllToHtml(fileNameFormat: string, apiConversations: ApiConversationWithId[], metaList?: ExportMeta[], projectName?: string, partIndex?: number, totalParts?: number, target?: ExportTarget): Promise<BatchExportResult> {
+export async function exportAllToHtml(context: BatchContext): Promise<BatchExportResult> {
     const userAvatar = await getUserAvatar()
-    const enableThinking = ScriptStorage.get<boolean>(KEY_THINKING_ENABLED) ?? false
-    const partInfo: PartInfo | undefined = (partIndex != null && totalParts != null)
-        ? { part: partIndex, total: totalParts }
-        : undefined
+    const { thinking: enableThinking } = getSettings()
 
     return runBatchExport({
-        conversations: apiConversations,
+        ...context,
         extWithDot: '.html',
-        zipName: buildZipFileName('html', projectName, partInfo),
-        target,
+        kind: 'html',
         buildConversation: (rawConversation) => {
-            const conversation = processConversation(rawConversation, { enableThinking, canvasLabels: i18n.t })
-            const fileName = getFileNameWithFormat(fileNameFormat, 'html', {
-                title: conversation.title,
+            const conversation = processConversation(rawConversation, { enableThinking, canvasLabels: t })
+            const fileName = getFileNameWithFormat(context.format, 'html', {
+                title: rawConversation.title,
                 chatId: conversation.id,
                 createTime: conversation.createTime,
                 updateTime: conversation.updateTime,
+                exportedAt: context.exportedAt,
             })
             return {
                 fileName,
-                content: conversationToHtml(conversation, userAvatar, metaList),
+                content: conversationToHtml(conversation, userAvatar, context.metaList, context.exportedAt),
             }
         },
     })
 }
 
-function conversationToHtml(conversation: ConversationResult, avatar: string, metaList?: ExportMeta[]) {
+function conversationToHtml(conversation: ConversationResult, avatar: string, metaList?: ExportMeta[], exportedAt = new Date()) {
     const { id, title, conversationNodes } = conversation
 
-    const enableTimestamp = ScriptStorage.get<boolean>(KEY_TIMESTAMP_ENABLED) ?? false
-    const timeStampHtml = ScriptStorage.get<boolean>(KEY_TIMESTAMP_HTML) ?? false
-    const timeStamp24H = ScriptStorage.get<boolean>(KEY_TIMESTAMP_24H) ?? false
-    const enableSources = ScriptStorage.get<boolean>(KEY_SOURCES_ENABLED) ?? true
+    const {
+        timestamps: enableTimestamp,
+        timestampsHtml: timeStampHtml,
+        timestamps24h: timeStamp24H,
+        sources: enableSources,
+    } = getSettings()
 
     const conversationHtml = conversationNodes.map(({ message, thinking }) => {
         if (!message || !message.content) return null
@@ -99,7 +96,7 @@ function conversationToHtml(conversation: ConversationResult, avatar: string, me
             // Handle new-style content references (web search citations with Unicode markers)
             postSteps.push(input => transformContentReferences(input, message.metadata, {
                 includeSourceList: enableSources,
-                sourceListLabel: i18n.t('Sources'),
+                sourceListLabel: t('Sources'),
             }))
 
             postSteps.push((input) => {
@@ -127,7 +124,7 @@ function conversationToHtml(conversation: ConversationResult, avatar: string, me
         if (showTimestamp) {
             const date = new Date(timestamp * 1000)
             // format: 20:12 / 08:12 PM
-            conversationTime = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: !timeStamp24H })
+            conversationTime = clockTime(date, timeStamp24H)
             timestampHtml = `<time class="time" datetime="${date.toISOString()}" title="${date.toLocaleString()}">${conversationTime}</time>`
         }
 
@@ -149,13 +146,13 @@ function conversationToHtml(conversation: ConversationResult, avatar: string, me
 </div>`
     }).filter(Boolean).join('\n\n')
 
-    const date = dateStr()
-    const time = new Date().toISOString()
+    const date = dateStr(exportedAt)
+    const time = exportedAt.toISOString()
     const source = getConversationSource(baseUrl, id)
     const lang = document.documentElement.lang ?? 'en'
     const theme = getColorScheme()
 
-    const _metaList = resolveMetaList(metaList, getMetaVariables(conversation, source, date))
+    const _metaList = resolveMetaList(metaList, getMetaVariables(conversation, source, exportedAt))
 
     return fillTemplate(templateHtml, {
         title: escapeHtml(title),

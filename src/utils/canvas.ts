@@ -37,7 +37,7 @@ interface CanvasDocument {
     content?: string
 }
 
-/** Exports pass `i18n.t`. It is not imported here, `api.ts` must stay free of the userscript storage it reads. */
+/** Exports pass `t` from `messages.ts`. */
 export type CanvasLabels = (key: 'Canvas Created' | 'Canvas Updated' | 'Canvas Edit Unavailable', options?: { title: string }) => string
 
 const CREATE = 'canmore.create_textdoc'

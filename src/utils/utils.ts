@@ -28,7 +28,7 @@ const _WORKER_SRC = 'onmessage=function(e){setTimeout(function(){postMessage(e.d
 
 let _sleepWorker: Worker | null = null
 let _sleepWorkerFailed = false
-const _pendingResolves = new Map<number, () => void>()
+const _pendingSleeps = new Map<number, { resolve: () => void, until: number }>()
 let _sleepIdCounter = 0
 
 function _getSleepWorker(): Worker | null {
@@ -40,18 +40,17 @@ function _getSleepWorker(): Worker | null {
         const w = new Worker(url)
         URL.revokeObjectURL(url)
         w.onmessage = (e: MessageEvent<{ id: number }>) => {
-            const resolve = _pendingResolves.get(e.data.id)
-            if (resolve) {
-                _pendingResolves.delete(e.data.id)
-                resolve()
-            }
+            _pendingSleeps.get(e.data.id)?.resolve()
+            _pendingSleeps.delete(e.data.id)
         }
         w.onerror = () => {
-            // Worker crashed — fall back to setTimeout for remaining sleeps
+            // The page's CSP can block the worker, which only shows here. Wait out
+            // the rest of each sleep: ending it early would break into a
+            // rate-limit pause the server asked for.
             _sleepWorkerFailed = true
             _sleepWorker = null
-            for (const resolve of _pendingResolves.values()) resolve()
-            _pendingResolves.clear()
+            for (const { resolve, until } of _pendingSleeps.values()) setTimeout(resolve, until - Date.now())
+            _pendingSleeps.clear()
         }
         _sleepWorker = w
         return w
@@ -68,20 +67,24 @@ export function sleep(ms: number): Promise<void> {
     if (!worker) return new Promise(resolve => setTimeout(resolve, ms))
     return new Promise((resolve) => {
         const id = _sleepIdCounter++
-        _pendingResolves.set(id, resolve)
+        _pendingSleeps.set(id, { resolve, until: Date.now() + ms })
         worker.postMessage({ id, ms })
     })
 }
 
+/** UTC, like every other time in a file name or in metadata */
 export function dateStr(date: Date = new Date()) {
-    const year = date.getFullYear()
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
+    return date.toISOString().slice(0, 10)
 }
 
-export function timestamp() {
-    return new Date().toISOString().replace(/:/g, '-').replace(/\..+/, '')
+export function timestamp(date: Date = new Date()) {
+    return date.toISOString().replace(/:/g, '-').replace(/\..+/, '')
+}
+
+/** `20:12` or `08:12 PM`, in local time */
+export function clockTime(date: Date, use24Hours: boolean) {
+    // `hour12: false` shows midnight as 24:05
+    return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: use24Hours ? 'h23' : 'h12' })
 }
 
 export function getColorScheme(): 'light' | 'dark' {

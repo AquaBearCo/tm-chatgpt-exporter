@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiConversationWithId } from '../src/api'
+import type { BatchContext } from '../src/utils/exportTarget'
 
 const downloadFile = vi.hoisted(() => vi.fn())
 const storageMap = vi.hoisted(() => new Map<string, unknown>())
@@ -14,7 +15,7 @@ vi.stubGlobal('document', {
     title: 'ChatGPT',
 })
 
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true }))
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/utils/storage', () => ({
@@ -30,11 +31,23 @@ vi.mock('../src/utils/download', async importOriginal => ({
 
 const { MAX_NAME_LENGTH, ensureUniqueFileName, nameSize, sanitizeFileName } = await import('../src/utils/filename')
 const { getFileNameWithFormat } = await import('../src/utils/download')
-const { createFolderExportSession, withChatId } = await import('../src/utils/exportTarget')
-const { exportAllToJson, exportAllToTavern } = await import('../src/exporter/json')
+const { createFolderExportSession, runBatchExport, withChatId } = await import('../src/utils/exportTarget')
+const { exportAllToTavern } = await import('../src/exporter/json')
 const { exportAllToMarkdown } = await import('../src/exporter/markdown')
 const { exportAllToHtml } = await import('../src/exporter/html')
-const { KEY_IMAGE_MODE } = await import('../src/constants')
+
+/** The plainest exporter there is, to test what `runBatchExport` does for all of them */
+function exportAllToJson(context: BatchContext) {
+    return runBatchExport({
+        ...context,
+        extWithDot: '.json',
+        kind: 'json',
+        buildConversation: conversation => ({
+            fileName: getFileNameWithFormat(context.format, 'json', { title: conversation.title, chatId: conversation.id }),
+            content: JSON.stringify(conversation),
+        }),
+    })
+}
 
 const TEST_TITLES = [
     '普通中文对话',
@@ -177,11 +190,11 @@ describe('file names', () => {
         }
 
         expect(nameOf('普通中文对话')).toBe('普通中文对话.json')
-        expect(nameOf('English Conversation')).toBe('English_Conversation.json')
+        expect(nameOf('English Conversation')).toBe('English-Conversation.json')
         expect(nameOf('服务器/网络配置')).toBe('服务器网络配置.json')
         expect(nameOf('特殊字符:*?"<>|')).toBe('特殊字符.json')
-        expect(nameOf('emoji 🚀🔥 测试')).toBe('emoji_🚀🔥_测试.json')
-        expect(nameOf('family 👨‍👩‍👧')).toBe('family_👨👩👧.json')
+        expect(nameOf('emoji 🚀🔥 测试')).toBe('emoji-🚀🔥-测试.json')
+        expect(nameOf('family 👨‍👩‍👧')).toBe('family-👨👩👧.json')
         expect(nameOf('10~20')).toBe('10-20.json')
         expect(nameOf('中文（测试）【2026】')).toBe('中文（测试）【2026】.json')
         expect(nameOf('   ')).toBe('Untitled.json')
@@ -218,7 +231,7 @@ describe('file names', () => {
             title: 'Cost $100 $& $$',
             chatId: 'id-1',
         })
-        expect(name).toBe('ChatGPT-Cost_$100_$&_$$-id-1.json')
+        expect(name).toBe('ChatGPT-Cost-$100-$&-$$-id-1.json')
     })
 
     it('numbers names that differ only in case', () => {
@@ -235,7 +248,7 @@ describe('exporting a batch to a folder', () => {
         const folder = strictChromiumFolder()
         const conversations = TEST_TITLES.map((title, i) => makeConversation(`chat-${i}`, title))
 
-        const result = await exportAllToJson(withChatId('{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToJson({ format: withChatId('{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.abortedByFatalError).toBeUndefined()
         expect(result.failed).toEqual([])
@@ -259,7 +272,7 @@ describe('exporting a batch to a folder', () => {
             makeConversation('same-2', '重复标题'),
         ]
 
-        const result = await exportAllToJson('{title}', conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToJson({ format: '{title}', conversations, target: folderTarget(folder.root) })
         expect(result.failed).toEqual([])
         expect([...folder.files.keys()].sort()).toEqual(['重复标题 (1).json', '重复标题.json'])
     })
@@ -269,8 +282,8 @@ describe('exporting a batch to a folder', () => {
         const convV1 = makeConversation('chat-42', '服务器/网络配置')
         const convV2 = makeConversation('chat-42', '服务器/网络配置', { update_time: 1_800_000_000 })
 
-        await exportAllToJson(withChatId('ChatGPT-{title}'), [convV1], [], undefined, 1, 1, folderTarget(folder.root))
-        await exportAllToJson(withChatId('ChatGPT-{title}'), [convV2], [], undefined, 1, 1, folderTarget(folder.root))
+        await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations: [convV1], target: folderTarget(folder.root) })
+        await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations: [convV2], target: folderTarget(folder.root) })
 
         expect(folder.files.size).toBe(1)
         const onlyContent = [...folder.files.values()][0]
@@ -282,8 +295,8 @@ describe('exporting a batch to a folder', () => {
         const session = createFolderExportSession()
         const conv = makeConversation('chat-dup', '普通中文对话')
 
-        await exportAllToJson(withChatId('ChatGPT-{title}'), [conv], [], undefined, 1, 2, { kind: 'folder', directory: folder.root, session })
-        await exportAllToJson(withChatId('ChatGPT-{title}'), [conv], [], undefined, 2, 2, { kind: 'folder', directory: folder.root, session })
+        await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations: [conv], target: { kind: 'folder', directory: folder.root, session } })
+        await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations: [conv], target: { kind: 'folder', directory: folder.root, session } })
 
         expect(folder.fileCalls).toHaveLength(1)
     })
@@ -298,7 +311,7 @@ describe('exporting a batch to a folder', () => {
             makeConversation('ok-2', 'English Conversation'),
         ]
 
-        const result = await exportAllToJson(withChatId('ChatGPT-{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.abortedByFatalError).toBeUndefined()
         expect(result.succeeded.map(c => c.id)).toEqual(['ok-1', 'ok-2'])
@@ -318,7 +331,7 @@ describe('exporting a batch to a folder', () => {
             makeConversation('c3', 'Third'),
         ]
 
-        const result = await exportAllToJson(withChatId('ChatGPT-{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToJson({ format: withChatId('ChatGPT-{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.abortedByFatalError).toBe('Permission revoked')
         expect(result.succeeded.map(c => c.id)).toEqual(['c1'])
@@ -329,7 +342,6 @@ describe('exporting a batch to a folder', () => {
     })
 
     it('writes images into assets/', async () => {
-        storageMap.set(KEY_IMAGE_MODE, 'files')
         const folder = strictChromiumFolder()
         const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
         const conv = makeConversation('img-chat', '图片/附件测试', {
@@ -353,7 +365,7 @@ describe('exporting a batch to a folder', () => {
             current_node: 'm1',
         } as Partial<ApiConversationWithId>)
 
-        const result = await exportAllToJson(withChatId('ChatGPT-{title}'), [conv], [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToMarkdown({ format: withChatId('ChatGPT-{title}'), conversations: [conv], target: folderTarget(folder.root) })
 
         expect(result.failed).toEqual([])
         expect(result.succeeded).toHaveLength(1)
@@ -372,7 +384,7 @@ describe('exporting a batch to a folder', () => {
             [exportAllToTavern, '.tavern.jsonl'],
         ] as const) {
             const folder = strictChromiumFolder()
-            const result = await exporter(withChatId('ChatGPT-{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+            const result = await exporter({ format: withChatId('ChatGPT-{title}'), conversations, target: folderTarget(folder.root) })
             expect(result.failed).toEqual([])
             expect(result.succeeded).toHaveLength(conversations.length)
             expect(folder.files.size).toBe(conversations.length)
@@ -390,7 +402,7 @@ describe('names the browser still rejects', () => {
         })
         const conversations = [makeConversation('conv-emoji-only-123', '🚀🔥✨')]
 
-        const result = await exportAllToJson('{title}', conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToJson({ format: '{title}', conversations, target: folderTarget(folder.root) })
 
         expect(result.failed).toEqual([])
         expect([...folder.files.keys()]).toEqual(['conv-emoji-only-123.json'])
@@ -403,7 +415,7 @@ describe('names the browser still rejects', () => {
         })
         const conversations = [makeConversation('67a1b2c3-d4e5', '特殊标题（测试）🚀')]
 
-        const result = await exportAllToTavern(withChatId('ChatGPT-{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToTavern({ format: withChatId('ChatGPT-{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.failed).toEqual([])
         expect(folder.fileCalls).toEqual([
@@ -418,7 +430,7 @@ describe('names the browser still rejects', () => {
         })
         const conversations = [makeConversation('short-id-99', 'A title long enough to pass the limit')]
 
-        const result = await exportAllToMarkdown(withChatId('ChatGPT-{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToMarkdown({ format: withChatId('ChatGPT-{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.failed).toEqual([])
         expect([...folder.files.keys()]).toEqual(['short-id-99.md'])
@@ -430,7 +442,7 @@ describe('names the browser still rejects', () => {
         })
         const conversations = [makeConversation('id-1', 'Title')]
 
-        const result = await exportAllToMarkdown(withChatId('{title}'), conversations, [], undefined, 1, 1, folderTarget(folder.root))
+        const result = await exportAllToMarkdown({ format: withChatId('{title}'), conversations, target: folderTarget(folder.root) })
 
         expect(result.succeeded).toEqual([])
         expect(result.failed).toEqual([{ id: 'id-1', title: 'Title', reason: NAME_NOT_ALLOWED }])

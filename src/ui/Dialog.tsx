@@ -1,6 +1,6 @@
 import { createPortal, useEffect, useId, useLayoutEffect, useRef } from 'preact/compat'
 import type { ComponentChildren, JSX } from 'preact'
-import { useTranslation } from '../i18n'
+import { getPortalRoot } from './host'
 
 interface DialogProps {
     open: boolean
@@ -19,11 +19,10 @@ interface DialogProps {
  */
 export function Dialog({ open, ...props }: DialogProps) {
     if (!open) return null
-    return createPortal(<OpenDialog {...props} />, document.body)
+    return createPortal(<OpenDialog {...props} />, getPortalRoot())
 }
 
 function OpenDialog({ onOpenChange, title, className, style, children }: Omit<DialogProps, 'open'>) {
-    const { i18n } = useTranslation()
     const ref = useRef<HTMLDialogElement>(null)
     const titleId = useId()
     const mounted = useRef(true)
@@ -101,9 +100,9 @@ function OpenDialog({ onOpenChange, title, className, style, children }: Omit<Di
             ref={ref}
             className={`ce-root ce-dialog ${className ?? ''}`}
             style={style}
-            // Follow the exporter's language, not the page's.
-            lang={i18n.language}
-            dir={i18n.dir}
+            // The interface is English, whatever the page's language
+            lang="en"
+            dir="ltr"
             aria-labelledby={titleId}
             tabIndex={-1}
             onCancel={onCancel}

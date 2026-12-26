@@ -1,34 +1,28 @@
 import JSZip from 'jszip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiConversationWithId } from '../src/api'
+import type { Settings } from '../src/settings/schema'
 
 const downloadFile = vi.hoisted(() => vi.fn())
-const settings = vi.hoisted(() => new Map<string, unknown>())
+const settings = vi.hoisted(() => ({} as Partial<Settings>))
 
 // The userscript client touches `document` and constants read `location` at import time.
 vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', async () => {
-    const { default: en } = await import('../src/locales/en.json')
-    const messages: Record<string, string> = en
-    const t = (key: string, options: Record<string, unknown> = {}) =>
-        (messages[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(options[name]))
-    return { default: { t } }
-})
 vi.mock('../src/page', () => ({}))
 vi.mock('../src/temporaryChat', () => ({}))
-vi.mock('../src/utils/storage', () => ({
-    ScriptStorage: { get: (key: string) => settings.get(key) ?? null },
-}))
+vi.mock('../src/settings/store', async () => {
+    const { DEFAULT_SETTINGS } = await import('../src/settings/schema')
+    return { getSettings: () => ({ ...DEFAULT_SETTINGS, ...settings }) }
+})
 vi.mock('../src/utils/download', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/download')>(),
     downloadFile,
 }))
 
 const { exportAllToMarkdown } = await import('../src/exporter/markdown')
-const { KEY_PROMPT_HEADINGS_ENABLED, KEY_THINKING_ENABLED } = await import('../src/constants')
 
 function conversation(messages: Array<{ role: string, content: unknown, metadata?: unknown }>): ApiConversationWithId {
     const ids = messages.map((_, i) => `m${i}`)
@@ -52,7 +46,7 @@ const text = (value: string) => ({ content_type: 'text', parts: [value] })
 
 async function exportMarkdown(conv: ApiConversationWithId): Promise<string> {
     downloadFile.mockClear()
-    await exportAllToMarkdown('{title}', [conv])
+    await exportAllToMarkdown({ format: '{title}', conversations: [conv] })
     const [, , blob] = downloadFile.mock.calls[0]
     const zip = await JSZip.loadAsync(await blob.arrayBuffer())
     return Object.values(zip.files)[0].async('string')
@@ -67,7 +61,7 @@ const chat = conversation([
 
 describe('prompt headings in Markdown exports', () => {
     beforeEach(() => {
-        settings.clear()
+        Object.assign(settings, { timestamps: false, thinking: false, promptHeadings: false })
     })
 
     it('keeps You and ChatGPT as headings by default', async () => {
@@ -94,7 +88,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('heads each prompt with its first line and keeps the authors as labels', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         expect(await exportMarkdown(chat)).toBe([
             '# Chat',
             '',
@@ -126,7 +120,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('titles prompts without text by their code or file, else numbers them', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         const markdown = await exportMarkdown(conversation([
             { role: 'user', content: text('```js\nconsole.log(1)\n```') },
             { role: 'assistant', content: text('It logs 1.') },
@@ -147,7 +141,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('uses the transcript of a voice prompt', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         const markdown = await exportMarkdown(conversation([
             {
                 role: 'user',
@@ -159,7 +153,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('escapes the excerpt so the heading shows it as written', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         const markdown = await exportMarkdown(conversation([
             { role: 'user', content: text('Why does a*b fail with <T> in my_func [v2]?') },
             { role: 'assistant', content: text('Because.') },
@@ -168,7 +162,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('adds no heading for replies and nests their headings under the prompt', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         const markdown = await exportMarkdown(conversation([
             { role: 'user', content: text('Draw a cat') },
             {
@@ -182,7 +176,7 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('nests headings in the prompt under its heading and keeps the rest as written', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
+        settings.promptHeadings = true
         const markdown = await exportMarkdown(conversation([
             { role: 'user', content: text('Review this README:\n\n# My *lib*\n\nUse   it.\n\n## Install') },
             { role: 'assistant', content: text('Looks good.') },
@@ -200,8 +194,8 @@ describe('prompt headings in Markdown exports', () => {
     })
 
     it('nests headings in the thinking process', async () => {
-        settings.set(KEY_PROMPT_HEADINGS_ENABLED, true)
-        settings.set(KEY_THINKING_ENABLED, true)
+        settings.promptHeadings = true
+        settings.thinking = true
         const markdown = await exportMarkdown(conversation([
             { role: 'user', content: text('Plan a trip') },
             { role: 'assistant', content: { content_type: 'thoughts', thoughts: [{ summary: 'Plan', content: '# Options\n\nTrain or plane.' }] } },

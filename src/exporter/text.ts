@@ -1,8 +1,6 @@
 import type { Emphasis, Strong } from 'mdast'
-import { fetchConversation, getCurrentChatId, processConversation, shouldSkipMessageInExport } from '../api'
-import i18n from '../i18n'
-import { checkIfConversationStarted } from '../page'
-import { checkIfTemporaryChatIsExportable } from '../temporaryChat'
+import { processConversation, shouldSkipMessageInExport } from '../api'
+import { t } from '../messages'
 import { transformContentReferences } from '../utils/citations'
 import { copyToClipboard } from '../utils/clipboard'
 import { protectMath } from '../utils/latex'
@@ -10,33 +8,24 @@ import { flatMap, fromMarkdown, toMarkdown } from '../utils/markdown'
 import { standardizeLineBreaks } from '../utils/text'
 import { transformAuthor } from '../utils/author'
 import type { ConversationNodeMessage } from '../api'
+import type { ExportControl, ExportOutcome } from './current'
+import { loadCurrentConversation } from './current'
 
-export async function exportToText() {
-    if (!checkIfConversationStarted()) {
-        alert(i18n.t('Please start a conversation first'))
-        return false
-    }
-
-    if (!checkIfTemporaryChatIsExportable()) {
-        alert(i18n.t('Temporary chat could not be captured'))
-        return false
-    }
-
-    const chatId = await getCurrentChatId()
+export async function exportToText(control: ExportControl = {}): Promise<ExportOutcome> {
     // All image in text output will be replaced with `[image]`
     // So we don't need to waste time to download them
-    const rawConversation = await fetchConversation(chatId)
+    const { conversation: rawConversation, warnings } = await loadCurrentConversation(control)
 
     // Text is for quick sharing, so thinking and the source list stay out on purpose.
-    const { conversationNodes } = processConversation(rawConversation, { canvasLabels: i18n.t })
+    const { conversationNodes } = processConversation(rawConversation, { canvasLabels: t })
     const text = conversationNodes
         .map(({ message }) => transformMessage(message))
         .filter(Boolean)
         .join('\n\n')
 
-    copyToClipboard(standardizeLineBreaks(text))
+    await copyToClipboard(standardizeLineBreaks(text))
 
-    return true
+    return { fileName: null, warnings }
 }
 
 function transformMessage(message?: ConversationNodeMessage) {

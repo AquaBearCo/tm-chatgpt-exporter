@@ -1,17 +1,22 @@
-const generateKey = (args: any[]) => JSON.stringify(args)
-
-export function memorize<T extends (...args: any[]) => any>(fn: T): T {
-    const cache = new Map<string, any>()
-
-    const memorized = (...args: Parameters<T>): ReturnType<T> => {
-        const key = generateKey(args)
-        if (cache.has(key)) {
-            return cache.get(key)
+/**
+ * Keeps the promise of an async function without arguments, so callers share
+ * one request. A failed one is dropped: keeping it would make every later
+ * export fail until the page reloads.
+ */
+export function memorizeAsync<T>(fn: () => Promise<T>) {
+    let pending: Promise<T> | null = null
+    const memorized = () => {
+        if (!pending) {
+            const current = fn()
+            pending = current
+            current.catch(() => {
+                if (pending === current) pending = null
+            })
         }
-        const result = fn(...args)
-        cache.set(key, result)
-        return result
+        return pending
     }
-
-    return memorized as T
+    memorized.clear = () => {
+        pending = null
+    }
+    return memorized
 }

@@ -1,10 +1,11 @@
-import { KEY_EXPORTED_UPDATE_TIMES, KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT } from '../constants'
+import { KEY_EXPORTED_UPDATE_TIMES, KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT, KEY_FAILED_EXPORTS } from '../constants'
 import { ScriptStorage } from './storage'
 
+// 10 - Successful exports
 /** Conversation id → the `update_time` it had when last exported, in ms */
 type ExportedTimes = Record<string, number>
 
-export type ExportStatus = 'all' | 'not_exported' | 'updated' | 'not_exported_or_updated'
+export type ExportStatus = 'all' | 'not_exported' | 'updated' | 'not_exported_or_updated' | 'failed'
 
 interface ExportedConversation {
     id: string
@@ -49,8 +50,33 @@ export function markExported(format: string, conversations: ExportedConversation
     ScriptStorage.set(KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT, { ...byFormat, [format]: times })
 }
 
+// 20 - Failed and partial exports
+/** Conversation id → when the export failed, in ms */
+type FailedTimes = Record<string, number>
+
+export function getFailedExports(format: string): FailedTimes {
+    const times = ScriptStorage.get<Record<string, FailedTimes>>(KEY_FAILED_EXPORTS)?.[format]
+    return times && typeof times === 'object' ? times : {}
+}
+
+/** Remembers `failedIds` until they are exported completely, which `doneIds` were */
+export function updateFailedExports(format: string, failedIds: string[], doneIds: string[]): void {
+    const before = getFailedExports(format)
+    const times = { ...before }
+    for (const id of doneIds) delete times[id]
+    for (const id of failedIds) if (id) times[id] = Date.now()
+    if (JSON.stringify(times) === JSON.stringify(before)) return
+    const byFormat = ScriptStorage.get<Record<string, FailedTimes>>(KEY_FAILED_EXPORTS) ?? {}
+    ScriptStorage.set(KEY_FAILED_EXPORTS, { ...byFormat, [format]: times })
+}
+
+// 30 - Selection
 export function filterByExportStatus<T extends ExportedConversation>(conversations: T[], status: ExportStatus, format: string): T[] {
     if (status === 'all') return conversations
+    if (status === 'failed') {
+        const failed = getFailedExports(format)
+        return conversations.filter(c => c.id in failed)
+    }
 
     const times = getExportedTimes(format)
     const isNew = (c: T) => !(c.id in times)

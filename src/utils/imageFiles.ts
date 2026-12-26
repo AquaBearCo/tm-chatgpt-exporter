@@ -1,9 +1,7 @@
 import type JSZip from 'jszip'
 import { replaceImageSources } from '../api'
-import { KEY_IMAGE_MODE } from '../constants'
 import type { ApiConversation } from '../api'
-import type { ImageMode } from '../ui/SettingContext'
-import { ScriptStorage } from './storage'
+import { sha256 } from './bytes'
 
 const ASSETS_DIR = 'assets'
 
@@ -13,10 +11,6 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
     'image/gif': 'gif',
     'image/webp': 'webp',
     'image/svg+xml': 'svg',
-}
-
-export function getImageMode(): ImageMode {
-    return ScriptStorage.get<ImageMode>(KEY_IMAGE_MODE) ?? 'embed'
 }
 
 /**
@@ -50,6 +44,5 @@ export function addImageFilesToZip(zip: JSZip, assets: Map<string, string>) {
 
 async function hashBase64(base64: string) {
     const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
-    return Array.from(new Uint8Array(digest).slice(0, 8), b => b.toString(16).padStart(2, '0')).join('')
+    return (await sha256(bytes)).slice(0, 16)
 }

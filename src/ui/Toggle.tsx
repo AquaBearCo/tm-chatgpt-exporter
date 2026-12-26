@@ -1,7 +1,9 @@
 import './Toggle.css'
 
 interface ToggleProps {
-    label?: string
+    label: string
+    /** Without it the label is for screen readers only */
+    showLabel?: boolean
     checked?: boolean
     onCheckedUpdate?: (checked: boolean) => void
 }
@@ -9,14 +11,14 @@ interface ToggleProps {
 /**
  * Mimics the style of OpenAI's toggle switches.
  */
-export function Toggle({ label, checked = true, onCheckedUpdate }: ToggleProps) {
+export function Toggle({ label, showLabel = true, checked = true, onCheckedUpdate }: ToggleProps) {
     return (
         <div className="ce-toggle">
             <button
                 type="button"
                 role="switch"
                 aria-checked={checked}
-                aria-label={label || undefined}
+                aria-label={label}
                 onClick={() => onCheckedUpdate?.(!checked)}
                 data-state={checked ? 'checked' : 'unchecked'}
                 className="ce-toggle-switch"
@@ -27,7 +29,7 @@ export function Toggle({ label, checked = true, onCheckedUpdate }: ToggleProps) 
                 >
                 </span>
             </button>
-            {label && <span className="ce-toggle-label">{label}</span>}
+            {showLabel && <span className="ce-toggle-label">{label}</span>}
         </div>
     )
 }

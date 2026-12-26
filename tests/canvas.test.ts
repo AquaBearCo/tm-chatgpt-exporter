@@ -12,10 +12,10 @@ vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', () => ({
-    default: { t: (key: string, options?: { title?: string }) => options?.title ? `${key}: ${options.title}` : key },
+vi.mock('../src/messages', () => ({
+    t: (key: string, options?: { title?: string }) => options?.title ? `${key}: ${options.title}` : key,
 }))
-vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true }))
+vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true, isDotPage: () => false, isSharePage: () => false, isTemporaryChat: () => false, getChatIdFromUrl: () => 'fixture' }))
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
 vi.mock('../src/utils/clipboard', () => ({ copyToClipboard }))
@@ -44,7 +44,7 @@ function fixture(name: string): ApiConversationWithId {
     return JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'))
 }
 
-// Like the mocked `i18n.t`, which shows each key with its title
+// Like the mocked `t`, which shows each key with its title
 const label = (key: string, options?: { title: string }) => options ? `${key}: ${options.title}` : key
 
 function answers(name: string) {
@@ -55,7 +55,7 @@ function answers(name: string) {
 
 async function exportFile(exportAll: typeof exportAllToMarkdown, conversation: ApiConversationWithId): Promise<string> {
     downloadFile.mockClear()
-    await exportAll('{title}', [conversation])
+    await exportAll({ format: '{title}', conversations: [conversation] })
     const [, , blob] = downloadFile.mock.calls[0]
     const zip = await JSZip.loadAsync(await blob.arrayBuffer())
     return Object.values(zip.files)[0].async('string')

@@ -1,106 +1,98 @@
-import type JSZip from 'jszip'
-import { fetchConversation, getCurrentChatId, getFileAttachmentNames, getFileAttachments, processConversation, shouldSkipMessageInExport, withImageAssets } from '../api'
-import { KEY_PROMPT_HEADINGS_ENABLED, KEY_SOURCES_ENABLED, KEY_THINKING_ENABLED, KEY_TIMESTAMP_24H, KEY_TIMESTAMP_ENABLED, KEY_TIMESTAMP_MARKDOWN, baseUrl } from '../constants'
-import i18n from '../i18n'
-import { checkIfConversationStarted } from '../page'
-import { checkIfTemporaryChatIsExportable } from '../temporaryChat'
+import JSZip from 'jszip'
+import { getFileAttachmentNames, getFileAttachments, processConversation, shouldSkipMessageInExport, withImageAssets } from '../api'
+import { baseUrl } from '../constants'
+import { t } from '../messages'
+import { getSettings } from '../settings/store'
 import { transformContentReferences } from '../utils/citations'
-import { buildZipFileName, downloadFile, getFileNameWithFormat } from '../utils/download'
-import { addConversationFilesToZip, formatSkippedFiles, getFilesEnabled, saveConversationFiles, toMarkdownUrl } from '../utils/conversationFiles'
+import { downloadFile, getFileNameWithFormat } from '../utils/download'
+import { addConversationFilesToZip, saveConversationFiles, toMarkdownUrl } from '../utils/conversationFiles'
 import { runBatchExport } from '../utils/exportTarget'
-import { addImageFilesToZip, extractImageFiles, getImageMode } from '../utils/imageFiles'
-import { createZip } from '../utils/libraries'
+import { addImageFilesToZip, extractImageFiles } from '../utils/imageFiles'
+import { retryRateLimited } from '../utils/retry'
+import { generateZip } from '../utils/zip'
 import { protectMath } from '../utils/latex'
 import { escapeMarkdownText, fromMarkdown, getPromptTitle, nestHeadings, nestHeadingsInSource, toMarkdown } from '../utils/markdown'
-import { ScriptStorage } from '../utils/storage'
 import { standardizeLineBreaks } from '../utils/text'
+import { clockTime } from '../utils/utils'
 import { transformAuthor } from '../utils/author'
-import type { ApiConversation, ApiConversationWithId, Citation, ConversationNodeMessage, ConversationResult, ThinkingContent } from '../api'
-import type { ConversationFiles, SkippedFile } from '../utils/conversationFiles'
-import type { BatchExportResult, ExportTarget } from '../utils/exportTarget'
-import type { ExportMeta, ImageMode } from '../ui/SettingContext'
-import type { PartInfo } from '../utils/download'
+import type { ApiConversation, Citation, ConversationNodeMessage, ConversationResult, SkippedFile, ThinkingContent } from '../api'
+import type { ConversationFiles } from '../utils/conversationFiles'
+import type { BatchContext, BatchExportResult } from '../utils/exportTarget'
+import type { ExportMeta, ImageMode } from '../settings/schema'
+import type { ExportControl, ExportOutcome } from './current'
+import { fileWarnings, loadCurrentConversation, waitStatus } from './current'
 import { getConversationSource, getMetaVariables, resolveMetaList } from './meta'
 
 /** Omitted images skip the download, the other modes need the image data */
-function loadImages<T extends ApiConversation>(conversation: T, imageMode: ImageMode): Promise<T> {
-    return imageMode === 'omit' ? Promise.resolve(conversation) : withImageAssets(conversation)
+function loadImages<T extends ApiConversation>(conversation: T, imageMode: ImageMode, skipped: SkippedFile[]): Promise<T> {
+    return imageMode === 'omit' ? Promise.resolve(conversation) : withImageAssets(conversation, skipped)
 }
 
-export async function exportToMarkdown(fileNameFormat: string, metaList: ExportMeta[]) {
-    if (!checkIfConversationStarted()) {
-        alert(i18n.t('Please start a conversation first'))
-        return false
-    }
-
-    if (!checkIfTemporaryChatIsExportable()) {
-        alert(i18n.t('Temporary chat could not be captured'))
-        return false
-    }
-
-    const chatId = await getCurrentChatId()
-    const imageMode = getImageMode()
+export async function exportToMarkdown(control: ExportControl = {}): Promise<ExportOutcome> {
+    const settings = getSettings()
+    const { imageMode } = settings
+    const { chatId, conversation: loaded, exportedAt, warnings } = await loadCurrentConversation(control)
     const assets = new Map<string, string>()
-    let rawConversation = await loadImages(await fetchConversation(chatId), imageMode)
+    const skippedFiles: SkippedFile[] = []
+    let rawConversation = await retryRateLimited(() => loadImages(loaded, imageMode, skippedFiles), waitStatus(control))
     if (imageMode === 'files') rawConversation = await extractImageFiles(rawConversation, assets)
     const files: ConversationFiles = new Map()
-    const skippedFiles: SkippedFile[] = []
-    if (getFilesEnabled()) rawConversation = await saveConversationFiles(rawConversation, files, skippedFiles)
-    const enableThinking = ScriptStorage.get<boolean>(KEY_THINKING_ENABLED) ?? false
-    const conversation = processConversation(rawConversation, { enableThinking, canvasLabels: i18n.t })
-    const markdown = standardizeLineBreaks(conversationToMarkdown(conversation, metaList, imageMode))
+    rawConversation = await saveConversationFiles(rawConversation, files, skippedFiles, settings, control.signal)
+    const conversation = processConversation(rawConversation, { enableThinking: settings.thinking, canvasLabels: t })
+    const markdown = standardizeLineBreaks(conversationToMarkdown(conversation, settings.metadata ? settings.metadataFields : [], imageMode, exportedAt))
 
-    const fileName = getFileNameWithFormat(fileNameFormat, 'md', { title: conversation.title, chatId, createTime: conversation.createTime, updateTime: conversation.updateTime })
+    const nameFor = (ext: string) => getFileNameWithFormat(settings.filenameFormat, ext, {
+        title: loaded.title,
+        chatId,
+        createTime: conversation.createTime,
+        updateTime: conversation.updateTime,
+        exportedAt,
+    })
+    let fileName = nameFor('md')
+    control.signal?.throwIfAborted()
     // A conversation without images or files stays a plain Markdown file
     if (assets.size === 0 && files.size === 0) {
         downloadFile(fileName, 'text/markdown', markdown)
     }
     else {
-        const zip = createZip()
+        const zip = new JSZip()
         zip.file(fileName, markdown)
         addImageFilesToZip(zip, assets)
         addConversationFilesToZip(zip, files)
-        downloadFile(fileName.replace(/\.md$/, '.zip'), 'application/zip', await generateZip(zip))
+        fileName = nameFor('zip')
+        downloadFile(fileName, 'application/zip', await generateZip(zip))
     }
 
-    if (skippedFiles.length > 0) {
-        alert(i18n.t('Files Not Saved', { list: formatSkippedFiles(skippedFiles) }))
-    }
-
-    return true
+    return { fileName, warnings: [...warnings, ...fileWarnings(skippedFiles)] }
 }
 
-export async function exportAllToMarkdown(fileNameFormat: string, apiConversations: ApiConversationWithId[], metaList?: ExportMeta[], projectName?: string, partIndex?: number, totalParts?: number, target?: ExportTarget): Promise<BatchExportResult> {
-    const enableThinking = ScriptStorage.get<boolean>(KEY_THINKING_ENABLED) ?? false
-    const imageMode = getImageMode()
-    const filesEnabled = getFilesEnabled()
-    const partInfo: PartInfo | undefined = (partIndex != null && totalParts != null)
-        ? { part: partIndex, total: totalParts }
-        : undefined
+export async function exportAllToMarkdown(context: BatchContext): Promise<BatchExportResult> {
+    const settings = getSettings()
+    const { imageMode } = settings
 
     return runBatchExport({
-        conversations: apiConversations,
+        ...context,
         extWithDot: '.md',
-        zipName: buildZipFileName('markdown', projectName, partInfo),
-        target,
+        kind: 'markdown',
         buildConversation: async (rawConversation) => {
             const assets = new Map<string, string>()
             const files: ConversationFiles = new Map()
             const skippedFiles: SkippedFile[] = []
-            let prepared = imageMode === 'files'
+            const withImages = imageMode === 'files'
                 ? await extractImageFiles(rawConversation, assets)
                 : rawConversation
-            if (filesEnabled) prepared = await saveConversationFiles(prepared, files, skippedFiles)
-            const conversation = processConversation(prepared, { enableThinking, canvasLabels: i18n.t })
-            const fileName = getFileNameWithFormat(fileNameFormat, 'md', {
-                title: conversation.title,
+            const prepared = await saveConversationFiles(withImages, files, skippedFiles, settings, context.signal)
+            const conversation = processConversation(prepared, { enableThinking: settings.thinking, canvasLabels: t })
+            const fileName = getFileNameWithFormat(context.format, 'md', {
+                title: rawConversation.title,
                 chatId: conversation.id,
                 createTime: conversation.createTime,
                 updateTime: conversation.updateTime,
+                exportedAt: context.exportedAt,
             })
             return {
                 fileName,
-                content: conversationToMarkdown(conversation, metaList, imageMode),
+                content: conversationToMarkdown(conversation, context.metaList, imageMode, context.exportedAt),
                 assets,
                 files,
                 skippedFiles,
@@ -109,33 +101,23 @@ export async function exportAllToMarkdown(fileNameFormat: string, apiConversatio
     })
 }
 
-function generateZip(zip: JSZip) {
-    return zip.generateAsync({
-        type: 'blob',
-        // A DOS-made zip makes macOS `unzip` garble non-ASCII file names
-        platform: 'UNIX',
-        compression: 'DEFLATE',
-        compressionOptions: {
-            level: 9,
-        },
-    })
-}
-
-function conversationToMarkdown(conversation: ConversationResult, metaList: ExportMeta[] | undefined, imageMode: ImageMode) {
+function conversationToMarkdown(conversation: ConversationResult, metaList: ExportMeta[] | undefined, imageMode: ImageMode, exportedAt?: Date) {
     const { id, title, conversationNodes } = conversation
     const source = getConversationSource(baseUrl, id)
 
-    const _metaList = resolveMetaList(metaList, getMetaVariables(conversation, source))
+    const _metaList = resolveMetaList(metaList, getMetaVariables(conversation, source, exportedAt))
         .map(([name, val]) => `${name}: ${val}`)
     const frontMatter = _metaList.length > 0
         ? `---\n${_metaList.join('\n')}\n---\n\n`
         : ''
 
-    const enableTimestamp = ScriptStorage.get<boolean>(KEY_TIMESTAMP_ENABLED) ?? false
-    const timeStampMarkdown = ScriptStorage.get<boolean>(KEY_TIMESTAMP_MARKDOWN) ?? false
-    const timeStamp24H = ScriptStorage.get<boolean>(KEY_TIMESTAMP_24H) ?? false
-    const enableSources = ScriptStorage.get<boolean>(KEY_SOURCES_ENABLED) ?? true
-    const enablePromptHeadings = ScriptStorage.get<boolean>(KEY_PROMPT_HEADINGS_ENABLED) ?? false
+    const {
+        timestamps: enableTimestamp,
+        timestampsMarkdown: timeStampMarkdown,
+        timestamps24h: timeStamp24H,
+        sources: enableSources,
+        promptHeadings: enablePromptHeadings,
+    } = getSettings()
     // Same placeholder as the text export
     const renderImage = imageMode === 'omit'
         ? () => '[image]'
@@ -153,7 +135,7 @@ function conversationToMarkdown(conversation: ConversationResult, metaList: Expo
         if (showTimestamp) {
             const date = new Date(timestamp * 1000)
             // format: 20:12 / 08:12 PM
-            const conversationTime = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: !timeStamp24H })
+            const conversationTime = clockTime(date, timeStamp24H)
             timestampHtml = `<time datetime="${date.toISOString()}" title="${date.toLocaleString()}">${conversationTime}</time>\n\n`
         }
 
@@ -166,7 +148,7 @@ function conversationToMarkdown(conversation: ConversationResult, metaList: Expo
                 promptCount++
                 const title = getPromptTitle(getPromptText(message.content))
                     || getFileAttachmentNames(message)[0]
-                    || i18n.t('Prompt Heading Fallback', { n: promptCount })
+                    || t('Prompt Heading Fallback', { n: promptCount })
                 header = `# ${escapeMarkdownText(title)}\n\n${header}`
             }
         }
@@ -177,7 +159,7 @@ function conversationToMarkdown(conversation: ConversationResult, metaList: Expo
             // Handle new-style content references (web search citations with Unicode markers)
             postSteps.push(input => transformContentReferences(input, message.metadata, {
                 includeSourceList: enableSources,
-                sourceListLabel: i18n.t('Sources'),
+                sourceListLabel: t('Sources'),
             }))
             // Handle old-style footnotes (【11†(PrintWiki)】 format)
             postSteps.push(input => transformFootNotes(input, message.metadata))

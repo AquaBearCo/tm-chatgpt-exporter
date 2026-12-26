@@ -1,9 +1,10 @@
 import type JSZip from 'jszip'
 import { fetchAttachmentFile, fetchSandboxFile, getFileAttachments, runConcurrently } from '../api'
-import { KEY_FILES_ENABLED } from '../constants'
-import type { ApiConversation, ApiConversationWithId, ConversationNodeMessage, DownloadedFile } from '../api'
+import type { ApiConversation, ApiConversationWithId, ConversationNodeMessage, DownloadedFile, SkippedFile } from '../api'
+import type { Settings } from '../settings/schema'
 import { sanitizeFileName } from './filename'
-import { ScriptStorage } from './storage'
+import { readBytes } from './bytes'
+import { retryRateLimited } from './retry'
 
 const FILES_DIR = 'files'
 const FILE_CONCURRENCY = 4
@@ -11,17 +12,7 @@ const FILE_CONCURRENCY = 4
 /** Files saved next to an export, keyed by their path in it */
 export type ConversationFiles = Map<string, Blob>
 
-/** A file the export could not download. The export itself goes on. */
-export interface SkippedFile {
-    conversationId: string
-    title: string
-    fileName: string
-    reason: string
-}
-
-export function getFilesEnabled(): boolean {
-    return ScriptStorage.get<boolean>(KEY_FILES_ENABLED) ?? false
-}
+export type FileSelection = Pick<Settings, 'attachments' | 'generatedFiles'>
 
 /**
  * `[label](sandbox:/mnt/data/<name>)`, but not `![alt](...)`. Images go
@@ -62,7 +53,7 @@ function getStringParts(message: ConversationNodeMessage): unknown[] {
     return Array.isArray(content.parts) ? content.parts : []
 }
 
-function collectFileSources(conversation: ApiConversation, conversationId: string | undefined): FileSource[] {
+function collectFileSources(conversation: ApiConversation, conversationId: string | undefined, { attachments, generatedFiles }: FileSelection): FileSource[] {
     const byKey = new Map<string, FileSource[]>()
     const add = (key: string, source: FileSource) => {
         const sources = byKey.get(key)
@@ -74,7 +65,7 @@ function collectFileSources(conversation: ApiConversation, conversationId: strin
         const message = node.message
         if (!message?.content) continue
 
-        for (const attachment of getFileAttachments(message)) {
+        for (const attachment of attachments ? getFileAttachments(message) : []) {
             add(attachment.id, {
                 download: () => fetchAttachmentFile(attachment.id, conversation.dot_room_id),
                 fallbackName: attachment.name,
@@ -84,7 +75,7 @@ function collectFileSources(conversation: ApiConversation, conversationId: strin
         }
 
         // Only replies link sandbox files. A prompt can quote such a link as text.
-        if (message.author.role !== 'assistant' || !conversationId) continue
+        if (!generatedFiles || message.author.role !== 'assistant' || !conversationId) continue
         const parts = getStringParts(message)
         parts.forEach((part, index) => {
             if (typeof part !== 'string') return
@@ -126,14 +117,21 @@ function decodeName(name: string): string {
  * its original reference and goes into `skipped`, so the export can tell
  * the user.
  */
-export async function saveConversationFiles<T extends ApiConversation>(conversation: T, files: ConversationFiles, skipped: SkippedFile[] = []): Promise<T> {
+export async function saveConversationFiles<T extends ApiConversation>(
+    conversation: T,
+    files: ConversationFiles,
+    skipped: SkippedFile[] = [],
+    selection: FileSelection = { attachments: true, generatedFiles: true },
+    signal?: AbortSignal,
+): Promise<T> {
     const copy = structuredClone(conversation)
     const conversationId = (copy as Partial<ApiConversationWithId>).id ?? copy.conversation_id
-    const sources = collectFileSources(copy, conversationId)
+    const sources = collectFileSources(copy, conversationId, selection)
 
     await runConcurrently(sources, FILE_CONCURRENCY, async (source) => {
+        signal?.throwIfAborted()
         try {
-            const file = await source.download()
+            const file = await retryRateLimited(source.download, { signal })
             const name = sanitizeFileName(file.fileName || decodeName(source.fallbackName)) || 'file'
             const folder = sanitizeFileName(file.fileId || source.fallbackId) || 'file'
             const path = `${FILES_DIR}/${folder}/${name}`
@@ -141,6 +139,7 @@ export async function saveConversationFiles<T extends ApiConversation>(conversat
             source.replace(path)
         }
         catch (error) {
+            signal?.throwIfAborted()
             console.warn(`[Exporter] Could not save "${source.fallbackName}"`, error)
             skipped.push({
                 conversationId: conversationId ?? '',
@@ -154,14 +153,9 @@ export async function saveConversationFiles<T extends ApiConversation>(conversat
     return copy
 }
 
-/** Lines for an alert that lists the files a single export left out */
-export function formatSkippedFiles(skipped: SkippedFile[]): string {
-    return skipped.map(file => `- ${file.fileName}: ${file.reason}`).join('\n')
-}
-
 export function addConversationFilesToZip(zip: JSZip, files: ConversationFiles) {
     files.forEach((blob, path) => {
         // JSZip reads a Blob with FileReader, which only browsers have
-        zip.file(path, blob.arrayBuffer())
+        zip.file(path, readBytes(blob))
     })
 }

@@ -88,12 +88,6 @@
     margin: 0 8px;
 }
 
-/* Point from the name to the value, which sits to its left. */
-.ce-meta-arrow:dir(rtl) {
-    display: inline-block;
-    transform: scaleX(-1);
-}
-
 .ce-meta-remove {
     margin-inline-start: 8px;
     padding: 4px;
@@ -122,4 +116,35 @@
 .ce-meta-remove:hover,
 .ce-meta-add:hover {
     background-color: var(--ce-hover);
+}
+
+.ce-setting-main {
+    flex: 1;
+    min-width: 0;
+}
+
+/* Clear of the switch in the corner */
+.ce-setting-card:has(.ce-setting-control) :is(.ce-setting-title, .ce-setting-title + .ce-setting-desc) {
+    padding-inline-end: 56px;
+}
+
+.ce-setting-footer {
+    align-items: center;
+    gap: 12px;
+}
+
+.ce-setting-footer .ce-setting-desc {
+    margin-inline-end: auto;
+}
+
+.ce-setting-footer .ce-button-neutral {
+    height: 35px;
+}
+
+.ce-setting-error {
+    flex-shrink: 0;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--ce-danger);
+    border-radius: 4px;
 }

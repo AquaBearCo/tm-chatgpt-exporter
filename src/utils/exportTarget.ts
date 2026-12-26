@@ -1,12 +1,14 @@
-import type JSZip from 'jszip'
+import JSZip from 'jszip'
 import { unsafeWindow } from 'vite-plugin-monkey/dist/client'
-import type { ApiConversationWithId } from '../api'
-import { downloadFile } from './download'
+import type { ApiConversationWithId, SkippedFile } from '../api'
+import type { ExportMeta } from '../settings/schema'
+import type { PartInfo } from './download'
+import { buildBulkFileName, downloadFile } from './download'
 import { ensureUniqueFileName } from './filename'
 import { addConversationFilesToZip } from './conversationFiles'
 import { addImageFilesToZip } from './imageFiles'
-import { createZip } from './libraries'
-import type { ConversationFiles, SkippedFile } from './conversationFiles'
+import { generateZip } from './zip'
+import type { ConversationFiles } from './conversationFiles'
 
 export interface ExportFailure {
     id: string
@@ -20,6 +22,24 @@ export interface BatchExportResult {
     abortedByFatalError?: string
     /** Files of exported conversations that could not be downloaded */
     skippedFiles?: SkippedFile[]
+    /** Ids in `succeeded` that were written with something missing */
+    partialIds?: string[]
+}
+
+/** What every bulk exporter gets for one batch */
+export interface BatchContext {
+    /** File name format */
+    format: string
+    conversations: ApiConversationWithId[]
+    metaList?: ExportMeta[]
+    projectName?: string
+    partInfo?: PartInfo
+    target?: ExportTarget
+    /** The start of the whole bulk export, the same for every batch */
+    exportedAt?: Date
+    /** Stops before the next conversation. What is done by then is saved. */
+    signal?: AbortSignal
+    onStatus?: (text: string) => void
 }
 
 export interface FolderExportSession {
@@ -112,7 +132,7 @@ export function formatExportError(error: unknown): string {
  * Chromium throws `TypeError: Name is not allowed.` for names it rejects, and
  * `NotFoundError` when the whole path is too long for Windows.
  */
-function isRejectedName(error: unknown): boolean {
+export function isRejectedName(error: unknown): boolean {
     return error instanceof TypeError || (error instanceof Error && error.name === 'NotFoundError')
 }
 
@@ -161,19 +181,6 @@ export async function writeFileToFolder(
     }
 }
 
-export async function downloadZip(zip: JSZip, zipName: string): Promise<void> {
-    const blob = await zip.generateAsync({
-        type: 'blob',
-        // A DOS-made zip makes macOS `unzip` garble non-ASCII file names
-        platform: 'UNIX',
-        compression: 'DEFLATE',
-        compressionOptions: {
-            level: 9,
-        },
-    })
-    downloadFile(zipName, 'application/zip', blob)
-}
-
 export interface BuiltConversationFile {
     fileName: string
     content: string
@@ -182,11 +189,10 @@ export interface BuiltConversationFile {
     skippedFiles?: SkippedFile[]
 }
 
-export interface RunBatchExportOptions {
-    conversations: ApiConversationWithId[]
+export interface RunBatchExportOptions extends BatchContext {
     extWithDot: string
-    zipName: string
-    target?: ExportTarget
+    /** Goes into the name of the ZIP, such as `markdown` */
+    kind: string
     buildConversation: (conversation: ApiConversationWithId) => Promise<BuiltConversationFile> | BuiltConversationFile
 }
 
@@ -199,13 +205,18 @@ export interface RunBatchExportOptions {
 export async function runBatchExport({
     conversations,
     extWithDot,
-    zipName,
+    kind,
+    projectName,
+    partInfo,
+    exportedAt,
+    signal,
     target = { kind: 'zip' },
     buildConversation,
 }: RunBatchExportOptions): Promise<BatchExportResult> {
     const succeeded: ApiConversationWithId[] = []
     const failed: ExportFailure[] = []
     const skippedFiles: SkippedFile[] = []
+    const partialIds: string[] = []
     let abortedByFatalError: string | undefined
 
     const isFolder = target.kind === 'folder'
@@ -215,11 +226,13 @@ export async function runBatchExport({
     const writtenAssets = session ? session.writtenAssets : new Set<string>()
     const writtenFiles = session ? session.writtenFiles : new Set<string>()
 
-    const zip = isFolder ? null : createZip()
+    const zip = isFolder ? null : new JSZip()
     const zipAssets = new Map<string, string>()
     const zipFiles: ConversationFiles = new Map()
 
     for (const conversation of conversations) {
+        if (signal?.aborted) break
+
         // Avoid rewriting a conversation already successfully written in this export run
         if (conversation.id && writtenIds.has(conversation.id)) {
             continue
@@ -257,9 +270,13 @@ export async function runBatchExport({
 
             if (conversation.id) writtenIds.add(conversation.id)
             succeeded.push(conversation)
-            if (skipped) skippedFiles.push(...skipped)
+            if (skipped?.length) {
+                skippedFiles.push(...skipped)
+                partialIds.push(conversation.id)
+            }
         }
         catch (error) {
+            if (signal?.aborted) break
             const reason = formatExportError(error)
             console.error(`[Exporter] Failed to export conversation "${conversation.title || 'Untitled'}" (${conversation.id}):`, error)
             failed.push({
@@ -278,8 +295,8 @@ export async function runBatchExport({
     if (!isFolder && succeeded.length > 0) {
         addImageFilesToZip(zip!, zipAssets)
         addConversationFilesToZip(zip!, zipFiles)
-        await downloadZip(zip!, zipName)
+        downloadFile(buildBulkFileName({ kind, ext: 'zip', projectName, partInfo, exportedAt }), 'application/zip', await generateZip(zip!))
     }
 
-    return { succeeded, failed, abortedByFatalError, skippedFiles }
+    return { succeeded, failed, abortedByFatalError, skippedFiles, partialIds }
 }

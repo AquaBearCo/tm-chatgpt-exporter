@@ -1,3 +1,4 @@
+import { ARCHIVE_KEY } from '../archive/schema'
 import type { ApiConversationWithId } from '../api'
 
 /**
@@ -14,9 +15,8 @@ import type { ApiConversationWithId } from '../api'
 export function collectConversations(files: unknown[]): ApiConversationWithId[] {
     const conversations = new Map<string, ApiConversationWithId>()
     for (const data of files) {
-        if (!Array.isArray(data)) continue
-
-        for (const item of data) {
+        // An archive of this exporter holds one conversation, not an array
+        for (const item of Array.isArray(data) ? data : [data]) {
             if (!item || typeof item !== 'object' || !item.mapping || typeof item.mapping !== 'object') continue
 
             const id = item.id ?? item.conversation_id
@@ -24,7 +24,8 @@ export function collectConversations(files: unknown[]): ApiConversationWithId[] 
 
             const existing = conversations.get(id)
             if (existing && (existing.update_time ?? 0) >= (item.update_time ?? 0)) continue
-            conversations.set(id, { ...item, id })
+            const { [ARCHIVE_KEY]: _archive, ...conversation } = item
+            conversations.set(id, { ...conversation, id })
         }
     }
     return [...conversations.values()]

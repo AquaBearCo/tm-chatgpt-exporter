@@ -1,13 +1,14 @@
 import urlcatImport from 'urlcat'
-import { EXPORT_OPERATION_BATCH, apiUrl, baseUrl } from './constants'
+import { LIST_PAGE_SIZE, apiUrl, baseUrl } from './constants'
 import { DOT_CHAT_ID_PREFIX, DotExportError, loadDotConversation } from './dot'
 import { getChatIdFromUrl, getConversationFromSharePage, getDotIdFromUrl, isDotPage, isSharePage, isTemporaryChat } from './page'
 import { loadShareConversation } from './share'
 import { getTemporaryChatId } from './temporaryChat'
 import { replayCanvases } from './utils/canvas'
+import { readBytes } from './utils/bytes'
 import { blobToDataURL } from './utils/dom'
 import { getCachedImage, setCachedImage } from './utils/imageCache'
-import { memorize } from './utils/memorize'
+import { memorizeAsync } from './utils/memorize'
 import { getModelName } from './utils/model'
 import type { CanvasLabels, CanvasToolMeta } from './utils/canvas'
 
@@ -518,6 +519,16 @@ const projectsApi = (cursor: number | null) => urlcat(apiUrl, '/gizmos/snorlax/s
 const projectConversationsApi = (gizmo: string, cursor: string | number, limit: number) => urlcat(apiUrl, '/gizmos/:gizmo/conversations', { gizmo, cursor, limit })
 const accountsCheckApi = urlcat(apiUrl, '/accounts/check/v4-2023-04-27')
 
+export const SHARE_CHAT_ID_PREFIX = '__share__'
+
+/**
+ * Whether `getCurrentChatId` has to fall back to the most recent conversation.
+ * The export says so, since that need not be the one on screen.
+ */
+export function isCurrentChatGuessed(): boolean {
+    return !isDotPage() && !isSharePage() && !isTemporaryChat() && getChatIdFromUrl() === null
+}
+
 export async function getCurrentChatId(): Promise<string> {
     if (isDotPage()) {
         const dotId = getDotIdFromUrl()
@@ -528,7 +539,7 @@ export async function getCurrentChatId(): Promise<string> {
     if (isSharePage()) {
         const shareId = getChatIdFromUrl()
         if (!shareId) throw new Error('No share id found.')
-        return `__share__${shareId}`
+        return `${SHARE_CHAT_ID_PREFIX}${shareId}`
     }
 
     // A temporary chat is absent from the history list and never puts its id in
@@ -581,17 +592,18 @@ export interface DownloadedFile {
  * A wrong sandbox path fails with `ace_pod_expired` or a 500, so neither
  * proves that the file expired.
  */
-async function downloadApiFile(url: string): Promise<DownloadedFile> {
-    const details = await fetchApi<ApiFileDownload>(url)
+async function downloadApiFile(url: string, signal?: AbortSignal): Promise<DownloadedFile> {
+    const details = await fetchApi<ApiFileDownload>(url, { signal })
     if (details.status === 'error') {
         throw new Error(details.error_message || details.error_code)
     }
 
-    return downloadFileContents(details.download_url, details.file_name)
+    return downloadFileContents(details.download_url, details.file_name, null, signal)
 }
 
-async function downloadFileContents(url: string, fileName: string | null, fileId: string | null = null): Promise<DownloadedFile> {
-    const response = await fetch(url)
+async function downloadFileContents(url: string, fileName: string | null, fileId: string | null = null, signal?: AbortSignal): Promise<DownloadedFile> {
+    const response = await fetch(url, { signal })
+    if (response.status === 429) throw new RateLimitError(response.headers.get('Retry-After'))
     if (!response.ok) throw new Error(`Download failed with status ${response.status}`)
 
     if (!fileId) {
@@ -610,23 +622,23 @@ async function downloadFileContents(url: string, fileName: string | null, fileId
 }
 
 /** Downloads a file the user uploaded, by the id in `metadata.attachments` */
-export async function fetchAttachmentFile(fileId: string, dotRoomId?: string): Promise<DownloadedFile> {
-    if (!dotRoomId) return downloadApiFile(fileDownloadApi(fileId))
+export async function fetchAttachmentFile(fileId: string, dotRoomId?: string, signal?: AbortSignal): Promise<DownloadedFile> {
+    if (!dotRoomId) return downloadApiFile(fileDownloadApi(fileId), signal)
 
     const url = urlcat(apiUrl, '/messaging/rooms/:roomId/files/:fileId', { roomId: dotRoomId, fileId })
-    const file = await fetchApi<{ download_url: string, name: string, file_id: string }>(url)
+    const file = await fetchApi<{ download_url: string, name: string, file_id: string }>(url, { signal })
     if (!file.download_url) throw new Error('The Dot attachment has no download URL.')
-    return downloadFileContents(file.download_url, file.name, file.file_id)
+    return downloadFileContents(file.download_url, file.name, file.file_id, signal)
 }
 
 /**
  * Downloads a file a reply links as `sandbox:/mnt/data/<name>`. The same
  * path can hold another file in a later reply, so the reply's id is needed.
  */
-export function fetchSandboxFile(conversationId: string, messageId: string, link: string): Promise<DownloadedFile> {
+export function fetchSandboxFile(conversationId: string, messageId: string, link: string, signal?: AbortSignal): Promise<DownloadedFile> {
     const path = SandboxLinkRegex.exec(link)?.[1]
     if (!path) return Promise.reject(new Error(`Not a sandbox link: ${link}`))
-    return downloadApiFile(interpreterDownloadApi(conversationId, messageId, decodeLinkPath(path)))
+    return downloadApiFile(interpreterDownloadApi(conversationId, messageId, decodeLinkPath(path)), signal)
 }
 
 /** Replies usually percent-encode spaces and other characters in the path */
@@ -659,16 +671,9 @@ async function fetchImage(src: string, conversationId: string | undefined, messa
     const cached = await getCachedImage(cacheKey)
     if (cached) return cached
 
-    let file: DownloadedFile
-    try {
-        file = pointer
-            ? await fetchAttachmentFile(pointer, dotRoomId)
-            : await fetchSandboxFile(conversationId!, messageId!, src)
-    }
-    catch (error) {
-        console.error('Failed to fetch image asset', error)
-        return null
-    }
+    const file = pointer
+        ? await fetchAttachmentFile(pointer, dotRoomId)
+        : await fetchSandboxFile(conversationId!, messageId!, src)
 
     const mimeType = await sniffImageType(file.blob) ?? file.contentType ?? 'application/octet-stream'
     const base64 = await blobToDataURL(file.blob)
@@ -690,8 +695,8 @@ const ImageSignatures: Array<[mimeType: string, signature: Array<number | null>]
  * `application/octet-stream`. Read the type from the file itself so the
  * data uri, and the file name in a zip, say what the image is.
  */
-async function sniffImageType(blob: Blob): Promise<string | null> {
-    const bytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+export async function sniffImageType(blob: Blob): Promise<string | null> {
+    const bytes = await readBytes(blob.slice(0, 12))
     const match = ImageSignatures.find(([, signature]) => signature.every((byte, i) => byte === null || bytes[i] === byte))
     return match?.[0] ?? null
 }
@@ -701,10 +706,18 @@ async function sniffImageType(blob: Blob): Promise<string | null> {
  * replaced by data uris. The input is left untouched so a raw conversation
  * can be cached and reused for exports that want the original pointers.
  */
-export async function withImageAssets<T extends ApiConversation>(conversation: T): Promise<T> {
+export async function withImageAssets<T extends ApiConversation>(conversation: T, skipped: SkippedFile[] = []): Promise<T> {
     const copy = structuredClone(conversation)
-    await replaceImageAssets(copy)
+    await replaceImageAssets(copy, skipped)
     return copy
+}
+
+/** A file the export could not download. The export itself goes on. */
+export interface SkippedFile {
+    conversationId: string
+    title: string
+    fileName: string
+    reason: string
 }
 
 /**
@@ -791,25 +804,37 @@ function collectImageSources(conversation: ApiConversation): ImageSource[] {
 const IMAGE_SOURCE_CONCURRENCY = 4
 
 /**
- * Runs `task` on every item, a few at a time
+ * Runs `task` on every item, a few at a time. After a failure no more items
+ * start, and it rejects once the running ones are done. A caller that waits
+ * out a rate limit then has no requests left running in the meantime.
  */
 export async function runConcurrently<T>(items: T[], concurrency: number, task: (item: T) => Promise<void>): Promise<void> {
     let nextIndex = 0
+    const errors: unknown[] = []
     const worker = async () => {
-        while (nextIndex < items.length) {
-            await task(items[nextIndex++])
+        while (nextIndex < items.length && errors.length === 0) {
+            try {
+                await task(items[nextIndex++])
+            }
+            catch (error) {
+                errors.push(error)
+            }
         }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker))
+    if (errors.length > 0) throw errors[0]
 }
 
 /**
  * Replaces every image source in place with what `resolve` returns for it.
- * A source is kept when `resolve` returns null or throws.
+ * A source is kept when `resolve` returns null or throws. Failures go to
+ * `onError`, except a rate limit, which stops the run so the caller can wait
+ * and start over.
  */
 export async function replaceImageSources(
     conversation: ApiConversation,
     resolve: (src: string, source: ImageSource) => Promise<string | null>,
+    onError: (error: unknown, source: ImageSource) => void = () => {},
 ): Promise<void> {
     // A sandbox path can hold another file in a later reply
     const keyOf = (image: ImageSource) => image.messageId ? `${image.messageId}\n${image.src}` : image.src
@@ -826,27 +851,63 @@ export async function replaceImageSources(
             if (newSrc) images.forEach(image => image.replace(newSrc))
         }
         catch (error) {
-            console.error('Failed to fetch image asset', error)
+            if (error instanceof RateLimitError) throw error
+            console.error('[Exporter] Failed to fetch image asset', error)
+            onError(error, images[0])
         }
     })
 }
 
 /** avoid errors in parsing multimodal parts we don't understand */
-function replaceImageAssets(conversation: ApiConversation): Promise<void> {
+function replaceImageAssets(conversation: ApiConversation, skipped: SkippedFile[]): Promise<void> {
     const conversationId = getConversationId(conversation)
-    return replaceImageSources(conversation, (src, { messageId }) => fetchImage(src, conversationId, messageId, conversation.dot_room_id))
+    const failed: SkippedFile[] = []
+    return replaceImageSources(
+        conversation,
+        (src, { messageId }) => fetchImage(src, conversationId, messageId, conversation.dot_room_id),
+        (error, { src }) => {
+            failed.push({
+                conversationId: conversationId ?? '',
+                title: conversation.title || 'Untitled',
+                fileName: src,
+                reason: error instanceof Error && error.message ? error.message : String(error),
+            })
+        },
+    ).then(() => { skipped.push(...failed) })
 }
 
-export async function fetchConversation(chatId: string): Promise<ApiConversationWithId> {
+/** Throws when the answer holds no messages, instead of exporting an empty shell */
+function assertConversation(conversation: ApiConversation | null | undefined): asserts conversation is ApiConversation {
+    const mapping = conversation?.mapping
+    if (!mapping || typeof mapping !== 'object' || Object.keys(mapping).length === 0) {
+        throw new Error('The server sent no messages for this conversation')
+    }
+}
+
+/** Titles seen on this page, so a file name preview can show the real one */
+const knownTitles = new Map<string, string>()
+
+export function getKnownTitle(chatId: string): string | undefined {
+    return knownTitles.get(chatId)
+}
+
+export async function fetchConversation(chatId: string, signal?: AbortSignal): Promise<ApiConversationWithId> {
+    const conversation = await loadConversation(chatId, signal)
+    assertConversation(conversation)
+    knownTitles.set(chatId, conversation.title ?? '')
+    return conversation
+}
+
+async function loadConversation(chatId: string, signal?: AbortSignal): Promise<ApiConversationWithId> {
     if (chatId.startsWith(DOT_CHAT_ID_PREFIX)) {
-        return loadDotConversation(chatId.slice(DOT_CHAT_ID_PREFIX.length), path => fetchApi(`${apiUrl}${path}`))
+        return loadDotConversation(chatId.slice(DOT_CHAT_ID_PREFIX.length), path => fetchApi(`${apiUrl}${path}`, { signal }))
     }
 
-    if (chatId.startsWith('__share__')) {
-        const id = chatId.replace('__share__', '')
+    if (chatId.startsWith(SHARE_CHAT_ID_PREFIX)) {
+        const id = chatId.slice(SHARE_CHAT_ID_PREFIX.length)
         const shareConversation = await loadShareConversation(
             getConversationFromSharePage(),
-            () => fetchApi<ApiConversation>(shareConversationApi(id)),
+            () => fetchApi<ApiConversation>(shareConversationApi(id), { signal }),
         )
 
         return {
@@ -855,12 +916,9 @@ export async function fetchConversation(chatId: string): Promise<ApiConversation
         }
     }
 
-    const url = conversationApi(chatId)
-    const conversation = await fetchApi<ApiConversation>(url)
-
     return {
         id: chatId,
-        ...conversation,
+        ...await fetchApi<ApiConversation>(conversationApi(chatId), { signal }),
     }
 }
 
@@ -943,7 +1001,7 @@ export async function fetchConversationListPage(
 ): Promise<ConversationListPage & { error?: Error }> {
     if (project === null) {
         // A full page can get past overlapping rows even when the initial budget has one slot left.
-        const page = await fetchConversationsPage(loadedIds.size, EXPORT_OPERATION_BATCH, signal)
+        const page = await fetchConversationsPage(loadedIds.size, LIST_PAGE_SIZE, signal)
         const { items, truncated } = newConversations(page.items, loadedIds, limit)
         if (page.hasMore && items.length === 0) {
             return { items, hasMore: true, error: new Error('Conversation list did not advance') }
@@ -1056,7 +1114,22 @@ function logRateLimitHeaders(response: Response) {
     }
 }
 
-async function fetchApi<T>(url: string, options?: RequestInit): Promise<T> {
+/** HTTP/2 has no status text, so an error made from it alone was empty */
+function httpError(response: Response): Error {
+    return new Error(`The server answered ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`)
+}
+
+async function _fetchSession(): Promise<ApiSession> {
+    const response = await fetch(sessionApi)
+    if (!response.ok) {
+        throw httpError(response)
+    }
+    return response.json()
+}
+
+const fetchSession = memorizeAsync(_fetchSession)
+
+async function fetchApi<T>(url: string, options?: RequestInit, renewedSession = false): Promise<T> {
     const accessToken = await getAccessToken()
     const accountId = await getTeamAccountId()
     options?.signal?.throwIfAborted()
@@ -1077,7 +1150,13 @@ async function fetchApi<T>(url: string, options?: RequestInit): Promise<T> {
         if (response.status === 429) {
             throw new RateLimitError(response.headers.get('Retry-After'))
         }
-        throw new Error(response.statusText)
+        // The token of a page left open expires. Ask ChatGPT's own session
+        // endpoint for the current one, once.
+        if (response.status === 401 && !renewedSession) {
+            fetchSession.clear()
+            return fetchApi(url, options, true)
+        }
+        throw httpError(response)
     }
     return response.json()
 }
@@ -1118,16 +1197,6 @@ export async function probeApi(): Promise<{
     return { status: response.ok ? 'ok' : 'error', rateLimitHeaders }
 }
 
-async function _fetchSession(): Promise<ApiSession> {
-    const response = await fetch(sessionApi)
-    if (!response.ok) {
-        throw new Error(response.statusText)
-    }
-    return response.json()
-}
-
-const fetchSession = memorize(_fetchSession)
-
 async function getAccessToken(): Promise<string> {
     const session = await fetchSession()
     return session.accessToken
@@ -1143,12 +1212,12 @@ async function _fetchAccountsCheck(): Promise<ApiAccountsCheck> {
         },
     })
     if (!response.ok) {
-        throw new Error(response.statusText)
+        throw httpError(response)
     }
     return response.json()
 }
 
-const fetchAccountsCheck = memorize(_fetchAccountsCheck)
+const fetchAccountsCheck = memorizeAsync(_fetchAccountsCheck)
 
 const getCookie = (key: string) => document.cookie.match(`(^|;)\\s*${key}\\s*=\\s*([^;]+)`)?.pop() || ''
 

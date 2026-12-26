@@ -9,7 +9,7 @@ vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { documentElement: { lang: 'en' } })
 
-vi.mock('../src/i18n', () => ({ default: { t: (key: string) => key } }))
+vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({ getUserAvatar: async () => '' }))
 vi.mock('../src/temporaryChat', () => ({}))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
@@ -50,7 +50,7 @@ function conversation(messages: Array<{ role: string, content: unknown, metadata
 
 async function exportFile(exportAll: typeof exportAllToHtml, conv: ApiConversationWithId): Promise<string> {
     downloadFile.mockClear()
-    await exportAll('{title}', [conv])
+    await exportAll({ format: '{title}', conversations: [conv] })
     const [, , blob] = downloadFile.mock.calls[0]
     const zip = await JSZip.loadAsync(await blob.arrayBuffer())
     return Object.values(zip.files)[0].async('string')
@@ -175,20 +175,20 @@ describe('exportAllToTavern', () => {
         second.title = 'Second Chat'
 
         downloadFile.mockClear()
-        await exportAllToTavern('{title}', [first, second])
+        await exportAllToTavern({ format: '{title}', conversations: [first, second], exportedAt: new Date('2026-12-26T00:12:47Z') })
 
         expect(downloadFile).toHaveBeenCalledTimes(1)
         const [zipName, mimeType, blob] = downloadFile.mock.calls[0]
-        expect(zipName).toBe('chatgpt-export-tavern.zip')
+        expect(zipName).toBe('ChatGPT_20261226_001247_BULK-tavern.zip')
         expect(mimeType).toBe('application/zip')
 
         const zip = await JSZip.loadAsync(await blob.arrayBuffer())
         expect(Object.keys(zip.files).sort()).toEqual([
-            'First_Chat.tavern.jsonl',
-            'Second_Chat.tavern.jsonl',
+            'First-Chat.tavern.jsonl',
+            'Second-Chat.tavern.jsonl',
         ])
 
-        const firstContent = await zip.file('First_Chat.tavern.jsonl')!.async('string')
+        const firstContent = await zip.file('First-Chat.tavern.jsonl')!.async('string')
         expect(firstContent).toBe(convertToTavern(processConversation(first)))
     })
 
@@ -200,14 +200,14 @@ describe('exportAllToTavern', () => {
         first.title = second.title = 'Same Title'
 
         downloadFile.mockClear()
-        await exportAllToTavern('{title}', [first, second], undefined, 'My Project', 2, 3)
+        await exportAllToTavern({ format: '{title}', conversations: [first, second], projectName: 'My Project', partInfo: { part: 2, total: 3 }, exportedAt: new Date('2026-12-26T00:12:47Z') })
 
         const [zipName, , blob] = downloadFile.mock.calls[0]
-        expect(zipName).toBe('chatgpt-export-tavern-project-my-project-part-02-of-03.zip')
+        expect(zipName).toBe('ChatGPT_20261226_001247_BULK-tavern-project-my-project-part-02-of-03.zip')
         const zip = await JSZip.loadAsync(await blob.arrayBuffer())
         expect(Object.keys(zip.files).sort()).toEqual([
-            'Same_Title (1).tavern.jsonl',
-            'Same_Title.tavern.jsonl',
+            'Same-Title (1).tavern.jsonl',
+            'Same-Title.tavern.jsonl',
         ])
     })
 })
