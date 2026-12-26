@@ -14,6 +14,8 @@
 | Main JSON format | ChatGPT's object, images as Base64 | ChatGPT's object plus `_archive`, files in a ZIP |
 | Files | Off by default | On by default, attachments and generated files apart |
 | File name | `ChatGPT-{title}` | `ChatGPT_{export_date}_{export_time}_{chat_id}_{title}` |
+| Saved in | Downloads | `~/.chatgpt-export-ab`, through a helper program. Downloads as a setting. |
+| What is exported already | Remembered in the browser | Read from the folder |
 | Spaces in titles | `_` | `-` |
 | Dates in file names | Local time for some | UTC |
 | Missing files | In the console | In the result, the manifest and the history |

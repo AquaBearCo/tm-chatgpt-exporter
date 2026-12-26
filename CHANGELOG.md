@@ -2,6 +2,14 @@
 
 The history of the original is in `upstream/CHANGELOG.md`.
 
+## 3.1.0
+
+- Exports go to `~/.chatgpt-export-ab` instead of the download folder, through a small helper program in `helper/`. Browser downloads remain as a setting.
+- **Sync all chats** saves every chat that is new or has changed, and nothing else.
+- The bulk list shows which chats are saved. It reads that from the folder, so files you delete or add by hand count.
+- With the helper, a bulk export saves one file per chat, every ten chats. An interrupted sync goes on where it stopped.
+- The script now asks Tampermonkey for `GM_xmlhttpRequest` and access to `127.0.0.1`, to reach the helper.
+
 ## 3.0.0
 
 - Renamed to ChatGPT Exporter - AB Fork, with its own version numbers. Tampermonkey treats it as a new script.

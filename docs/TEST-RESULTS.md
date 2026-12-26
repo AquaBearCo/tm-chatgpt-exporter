@@ -1,5 +1,17 @@
 # Test results
 
+## 3.1.0
+
+| Check | Result |
+|---|---|
+| Types, lint | Pass |
+| Unit tests | 388 of 388, in 45 files. They include whole syncs against the real helper program, with a stand-in for ChatGPT and for Tampermonkey. |
+| Helper tests | 12 of 12 |
+| Helper installed with `helper/install.sh` on Kubuntu | Pass. It runs, starts at login and refuses requests without its header. |
+| Sending files from Firefox through Tampermonkey to the helper | **Not tested** |
+| Browser tests | **Not run.** They have a new test for the helper, which has never run. |
+| Export of a real conversation | **Not tested** |
+
 ## 3.0.0
 
 The import and the live check were done on the same code under its earlier name, Patrick Fork. Installing and updating from GitHub was not tried in Tampermonkey.

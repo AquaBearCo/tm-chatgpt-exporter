@@ -20,4 +20,6 @@ Runtime versions are pinned in `package.json`, and everything below them in `pnp
 
 ## Network
 
-The script talks to ChatGPT only, with the session the page already has: its API, and the download addresses that API returns for files. A screenshot also loads images that are already on the page. There is no telemetry.
+The script talks to ChatGPT and to the folder helper on this computer. With ChatGPT it uses the session the page already has: the API, and the download addresses that API returns for files. A screenshot also loads images that are already on the page. There is no telemetry.
+
+The helper uses Python's standard library only. It listens on `127.0.0.1:47615`, so other computers cannot reach it, and makes no connections itself. It accepts files and tells which chat ids are saved, but never sends a conversation or a title from the folder. Web pages are kept out by a header they cannot send. Other programs on this computer, also those of other users, can reach it: they could add files, but not read, replace or delete any. The folder is readable for its owner only.

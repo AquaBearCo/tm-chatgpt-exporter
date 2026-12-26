@@ -13,7 +13,17 @@ https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGP
 2. Open the link above and press **Install**.
 3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
 
-Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.0.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.1.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+
+### The folder helper
+
+A browser script can only save to the browser's download folder. `helper/` has a small program that saves the exports in `~/.chatgpt-export-ab` instead. It needs Linux with systemd and Python 3.9 or later, and nothing else:
+
+    helper/install.sh             # install or update, and start it at every login
+    helper/install.sh uninstall   # remove it, the exports stay
+    systemctl --user status chatgpt-export-ab
+
+Without it, set **Save Exports To** in the settings to "Browser downloads".
 
 ### Upgrade
 
@@ -42,10 +52,21 @@ The settings are imported on the next page load. The original's own values are n
 ## Use
 
 - **Export JSON** saves the open conversation.
-- **Bulk export** lists your conversations and saves the selected ones, 100 per ZIP by default.
+- **Bulk export** > **Sync all chats** goes through your whole chat list and saves every chat that is new or has changed since. Run it again whenever you like: what is saved already is not fetched again.
+- The list marks each chat as New, Changed, Saved or Incomplete. You can also select chats yourself and press **Export**.
 - **More formats** has Markdown, HTML, text, screenshot, OpenAI, TavernAI and Ooba formats.
 - **Settings** apply at once, in all open tabs. **Reset Defaults** restores every setting and keeps the export history.
 - If you hide the control, bring it back from the Tampermonkey menu.
+
+### What is in the folder
+
+`~/.chatgpt-export-ab` holds the latest copy of each chat, one file per chat. When a chat has changed, its older copy moves to `previous/`. Nothing is ever deleted, so empty `previous/` yourself if it grows too large.
+
+The folder itself is the record of what you have. Delete a file and the next sync fetches that chat again. Copy an archive in, also a bulk ZIP from an earlier version, and its chats count as saved.
+
+"Incomplete" chats are up to date, but a file could not be saved, often because ChatGPT no longer has it. A sync does not try them again. To do that, choose **Select Failed or Partial** in the list and export.
+
+### Files
 
 A conversation without files is one `.json`. With files it is a `.zip`:
 
@@ -72,7 +93,7 @@ The result message, and `status` in the archive, tell a complete export from a p
 Needs Node 22 or later.
 
     npx pnpm@8.14.1 install
-    npx pnpm@8.14.1 test                 # types and unit tests
+    npx pnpm@8.14.1 test                 # types, unit tests and helper tests
     npx pnpm@8.14.1 lint
     npx pnpm@8.14.1 build                # script, package, SBOM and license notices
     npx pnpm@8.14.1 test:browser:setup   # once: private Firefox, geckodriver, Tampermonkey
