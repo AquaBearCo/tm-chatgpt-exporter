@@ -6,6 +6,7 @@
 //   HEADED=1 node tests/browser/run.mjs   with a window
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -75,6 +76,7 @@ const readSettings = async () => {
         text: root.innerText,
         file: find('File Name').value,
         preview: root.querySelector('.ce-preview').textContent,
+        destination: find('Save Exports To').value,
         format: find('Primary Export Format').value,
         images: find('Images').value,
         position: find('Export Control Position').value,
@@ -110,7 +112,11 @@ const zipJson = async (zip, path) => JSON.parse(await zip.file(path).async('stri
 const tests = []
 const test = (name, body) => tests.push({ name, body })
 
+/** For the tests of normal downloads. The folder helper has its own test. */
+const useDownloads = () => change(() => setValue('Save Exports To', 'browser'))
+
 const DEFAULTS = {
+    destination: 'helper',
     file: 'ChatGPT_{export_date}_{export_time}_{chat_id}_{title}',
     format: 'json',
     images: 'files',
@@ -132,7 +138,7 @@ const DEFAULTS = {
     },
 }
 const only = ({ text: _text, preview: _preview, ...values }) => values
-const CHANGED = { ...DEFAULTS, file: '{title}-{chat_id}', batch: '20', on: { ...DEFAULTS.on, 'Export Sources': false, 'Use 24-hour format (eg. 23:59)': false } }
+const CHANGED = { ...DEFAULTS, destination: 'browser', file: '{title}-{chat_id}', batch: '20', on: { ...DEFAULTS.on, 'Export Sources': false, 'Use 24-hour format (eg. 23:59)': false } }
 
 test('the package imports into Tampermonkey and gets the specified defaults, in English', async () => {
     const zip = await JSZip.loadAsync(readFileSync(PACKAGE))
@@ -144,6 +150,7 @@ test('the package imports into Tampermonkey and gets the specified defaults, in 
     assert.deepEqual(only(settings), DEFAULTS)
     assert.ok(!/Language|🌐/.test(settings.text))
     assert.ok(settings.text.includes(`${NAME} ${VERSION}`))
+    await useDownloads()
 })
 
 test('message times show on the page in 24-hour form', async () => {
@@ -392,6 +399,7 @@ test('Reset Defaults restores every value, also after a reload', async () => {
     await driver.navigate().refresh()
     await until(controls, 'the control')
     assert.deepEqual(only(await readSettings()), DEFAULTS)
+    await useDownloads()
 })
 
 const report = () => run(`return document.querySelector('${HOST} .ce-export-report')?.innerText ?? ''`)
@@ -512,6 +520,52 @@ test('a rate limit pauses the bulk export as the server asks, and the batch size
     state.intercept = null
 })
 
+test('the folder helper: one file per chat, and a second sync fetches nothing', async () => {
+    const folder = join(profile.root, 'exports')
+    const saved = () => readdirSync(folder).filter(name => /\.(?:json|zip)$/.test(name) && !name.startsWith('.'))
+    const note = () => run(`return document.querySelector('${HOST} .ce-sync-text')?.textContent ?? ''`)
+    await open(chatUrl(RICH_ID))
+    await change(() => setValue('Save Exports To', 'helper'))
+    await click('Export JSON')
+    await until(async () => (await status()).includes('folder helper does not answer'), 'the message without a helper')
+
+    const helper = spawn('python3', ['helper/chatgpt_export_helper.py', '--folder', folder, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] })
+    try {
+        state.helperPort = await new Promise(resolve => helper.stdout.once('data', data => resolve(Number(/port (\d+)/.exec(String(data))[1]))))
+        const before = downloads().length
+        await click('Export JSON')
+        await until(async () => (await status()).includes('Export complete'), 'the export into the folder')
+        assert.equal(saved().length, 1)
+        const zip = await JSZip.loadAsync(readFileSync(join(folder, saved()[0])))
+        const manifest = await zipJson(zip, 'manifest.json')
+        for (const file of manifest.files) {
+            assert.equal(createHash('sha256').update(await zip.file(file.path).async('nodebuffer')).digest('hex'), file.sha256, file.path)
+        }
+
+        const total = state.account.size
+        await click('Bulk export…')
+        await click('Sync all chats')
+        await until(async () => (await report()).includes('were exported completely'), 'the sync', 240_000)
+        assert.equal(saved().length, total)
+        await until(async () => (await note()).includes('0 new, 0 changed'), 'the new state of the folder')
+        writeFileSync(join(shots, 'synced.png'), await driver.takeScreenshot(), 'base64')
+
+        await open(chatUrl(RICH_ID))
+        const from = state.requests.length
+        await click('Bulk export…')
+        await click('Sync all chats')
+        await until(async () => (await note()).includes(`${total} chats checked`), 'the second sync')
+        assert.deepEqual(state.requests.slice(from).filter(({ path }) => /\/conversation\//.test(path)), [])
+        assert.equal(downloads().length, before)
+    }
+    finally {
+        helper.kill()
+        state.helperPort = null
+    }
+    await open(chatUrl(RICH_ID))
+    await useDownloads()
+})
+
 test('a second copy on the page does not add a second control', async () => {
     const copy = SCRIPT.replace(/(@name\s+).+/, '$1Second copy')
     state.scripts['copy.user.js'] = copy
@@ -560,6 +614,7 @@ test('saved over the original script, it takes over its settings and history', a
     await installScript(driver, 'over-original.user.js')
     await open(chatUrl(RICH_ID))
     const settings = only(await readSettings())
+    await useDownloads()
     assert.deepEqual(settings, { ...DEFAULTS, file: 'Mine-{title}', on: { ...DEFAULTS.on, 'Export Sources': false } })
 
     await openBulk()

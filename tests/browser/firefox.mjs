@@ -29,6 +29,8 @@ export async function startFirefox(profile, proxyPort) {
         .setPreference('network.proxy.http', '127.0.0.1')
         .setPreference('network.proxy.http_port', proxyPort)
         .setPreference('network.proxy.no_proxies_on', '')
+        // Or a test would write into the real folder of a helper that runs on this computer
+        .setPreference('network.proxy.allow_hijacking_localhost', true)
         .setPreference('browser.download.folderList', 2)
         .setPreference('browser.download.dir', profile.downloads)
         .setPreference('browser.download.useDownloadDir', true)
