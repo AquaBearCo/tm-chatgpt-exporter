@@ -1,5 +1,16 @@
 # Test results
 
+## 3.2.0
+
+| Check | Result |
+|---|---|
+| Types, lint | Pass |
+| Unit tests | 391 of 391, in 45 files. They include whole syncs that write real files, with a stand-in for ChatGPT and for Tampermonkey's `GM_download`. |
+| Read folder on a real folder of 200 archives | Pass, all 200 found |
+| Saving from Firefox through Tampermonkey into the folder | **Not tested** |
+| Browser tests | **Not run.** They have a new test for the folder, which has never run. |
+| Export of a real conversation | **Not tested** |
+
 ## 3.1.0
 
 | Check | Result |

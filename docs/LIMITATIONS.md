@@ -1,12 +1,13 @@
 # Known limitations
 
 - **Exports are not tested on the live chatgpt.com.** There, only loading and the control were checked, without an account. The browser tests export from a mock site with made-up conversations.
-- Sending files to the folder helper was not tried in a real browser yet.
+- Saving into the export folder was not tried in a real browser yet. It follows from the code of Firefox and Tampermonkey 5.5.1.
 - The browser tests were last run on 2.44.1. That an import keeps the settings follows from Tampermonkey's code and was not tried out.
-- The folder helper is made for Linux with systemd.
+- The script cannot see changes you make in the export folder until you press Read folder.
+- The export folder needs Tampermonkey's Download Mode to be on, which is the default.
 - A sync covers the chats in ChatGPT's lists, with those in projects. Archived chats are not in them. Shared, temporary and Dot chats are saved with the export button.
 - A sync knows changes by the time ChatGPT gives in the list. A chat you exported with the button may be fetched once more by the next sync.
-- Only JSON archives are tracked. Other formats are saved in the folder too, but the list cannot tell from them what you have.
+- Only JSON archives are tracked. The list cannot tell which chats you have in other formats.
 - Tested with Firefox and Tampermonkey on Linux only. Not tested in Chrome, on Windows or on macOS.
 - The way to keep the original's data (see README) was tested by installing a build with the original's name and namespace over it, not by pasting into Tampermonkey's editor.
 - Files are found through the references this script knows. A new kind of reference stays in the JSON but is not downloaded, and `status` cannot tell.
@@ -18,6 +19,6 @@
 - A batch is built in memory. If the browser runs short with many large files, use a smaller batch size.
 - After a cancelled bulk export, the current batch is saved with what was fetched. A cancelled single export saves nothing.
 - Folder export needs an API that Firefox does not have. Firefox saves ZIP files.
-- With browser downloads, the script cannot see whether Firefox finished writing. "Export complete" means that the file was handed to the browser. The helper confirms every file by its checksum.
+- With normal browser downloads, the script cannot see whether Firefox finished writing. "Export complete" means that the file was handed to the browser. For the export folder it waits until Firefox reports that the file is finished.
 - As in the original, images loaded for Markdown and HTML are cached in the browser's site data for 30 days.
 - A screenshot depends on ChatGPT's page layout and can break when that changes.

@@ -55,7 +55,7 @@ The same content as `_archive`, plus `files`: `path`, `mime_type`, `size_bytes` 
 
 ## Bulk export
 
-With the folder helper, a bulk export writes one file per conversation, as above, and no bulk manifest. The rest of this section is about browser downloads.
+Into the export folder, a bulk export writes one file per conversation, as above, and no bulk manifest. The rest of this section is about browser downloads.
 
 One folder per conversation, each a full archive as above, always with a manifest. The `manifest.json` at the top has the schema `chatgpt-exporter-local/bulk`:
 

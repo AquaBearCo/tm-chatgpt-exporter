@@ -8,7 +8,7 @@ The schema, defaults and validators are in `src/settings/schema.ts`.
 
 | Setting | Default | Allowed |
 |---|---|---|
-| `destination` | `helper` | `helper` (the folder of the helper program), `browser` (downloads) |
+| `destination` | `folder` | `folder` (`chatgpt-export-ab` in the downloads), `browser` (downloads) |
 | `filenameFormat` | `ChatGPT_{export_date}_{export_time}_{chat_id}_{title}` | Text up to 300 characters |
 | `primaryFormat` | `json` | `json`, `markdown`, `html` |
 | `metadata` | `true` | |
@@ -24,7 +24,7 @@ The schema, defaults and validators are in `src/settings/schema.ts`.
 | `attachments` | `true` | |
 | `generatedFiles` | `true` | |
 | `listLimit` | `200` | 100 to 20000. Conversations listed before "Load more". |
-| `batchSize` | `100` | 10 to 100 conversations per download. JSON for the helper is one file per chat instead. |
+| `batchSize` | `100` | 10 to 100 conversations per download. JSON for the export folder is one file per chat instead. |
 | `saveToFolder` | `false` | |
 | `controlVisible` | `true` | |
 | `controlPosition` | `bottom-left` | `bottom-left`, `bottom-right` |

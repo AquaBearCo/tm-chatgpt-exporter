@@ -56,13 +56,12 @@ The exporter owns its styles and does not use ChatGPT's classes. Tailwind classe
 - Prefix keyframes with `ce-` so they do not collide with the page's.
 - `tests/browser/run.mjs` finds controls by their accessible name and a few `ce-` classes. Rename both together.
 
-## Folder helper
+## Export folder
 
-- `helper/chatgpt_export_helper.py` runs from a copy. Run `helper/install.sh` after a change to it.
-- The folder is the only record of what is saved. Do not add a second one in Tampermonkey's storage for the helper's files.
-- The helper never deletes or replaces an export, and never returns titles or text.
-- Tests must not reach the real helper: unit tests start their own (`tests/helperProgram.ts`), and the browser tests send its port through the mock proxy.
-- Save through `saveFile` in `src/utils/save.ts`, not `downloadFile`.
+- Files get there with `GM_download` in `browser` mode. The name must stay a relative path without a leading dot, or Firefox can refuse it.
+- Call `addToSavedRecord` only after `GM_download` has reported that the file is finished.
+- Never use `conflictAction: 'overwrite'`, so an export cannot replace an older one.
+- Save through `src/utils/save.ts`, not `downloadFile`.
 
 ## Honest results
 

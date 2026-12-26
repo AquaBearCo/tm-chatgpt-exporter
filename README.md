@@ -13,17 +13,18 @@ https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGP
 2. Open the link above and press **Install**.
 3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
 
-Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.1.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.2.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
-### The folder helper
+### Where the exports go
 
-A browser script can only save to the browser's download folder. `helper/` has a small program that saves the exports in `~/.chatgpt-export-ab` instead. It needs Linux with systemd and Python 3.9 or later, and nothing else:
+Into the folder `chatgpt-export-ab` in your browser's download folder. Nothing else has to be installed.
 
-    helper/install.sh             # install or update, and start it at every login
-    helper/install.sh uninstall   # remove it, the exports stay
-    systemctl --user status chatgpt-export-ab
+Tampermonkey cannot save outside the download folder. To keep the exports in another place, make the folder a link to it before the first export:
 
-Without it, set **Save Exports To** in the settings to "Browser downloads".
+    mkdir -p ~/Downloads/.chatgpt-export-ab
+    ln -s .chatgpt-export-ab ~/Downloads/chatgpt-export-ab
+
+**Save Exports To** in the settings switches to normal browser downloads.
 
 ### Upgrade
 
@@ -60,9 +61,9 @@ The settings are imported on the next page load. The original's own values are n
 
 ### What is in the folder
 
-`~/.chatgpt-export-ab` holds the latest copy of each chat, one file per chat. When a chat has changed, its older copy moves to `previous/`. Nothing is ever deleted, so empty `previous/` yourself if it grows too large.
+One file per chat. When a chat has changed, the sync saves it again as a new file and leaves the older one next to it. The date in the name tells them apart. Nothing is ever replaced or deleted.
 
-The folder itself is the record of what you have. Delete a file and the next sync fetches that chat again. Copy an archive in, also a bulk ZIP from an earlier version, and its chats count as saved.
+Tampermonkey remembers which chats are saved, once the browser has finished writing them. It does not notice when you delete or add files. Press **Read folder** in the bulk export and pick the folder to bring the two in line: it counts the archives that are there, also bulk ZIPs from earlier versions. Firefox asks if you want to "upload" the files. They are only read on your computer.
 
 "Incomplete" chats are up to date, but a file could not be saved, often because ChatGPT no longer has it. A sync does not try them again. To do that, choose **Select Failed or Partial** in the list and export.
 
@@ -93,7 +94,7 @@ The result message, and `status` in the archive, tell a complete export from a p
 Needs Node 22 or later.
 
     npx pnpm@8.14.1 install
-    npx pnpm@8.14.1 test                 # types, unit tests and helper tests
+    npx pnpm@8.14.1 test                 # types and unit tests
     npx pnpm@8.14.1 lint
     npx pnpm@8.14.1 build                # script, package, SBOM and license notices
     npx pnpm@8.14.1 test:browser:setup   # once: private Firefox, geckodriver, Tampermonkey

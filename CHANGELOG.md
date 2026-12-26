@@ -2,6 +2,14 @@
 
 The history of the original is in `upstream/CHANGELOG.md`.
 
+## 3.2.0
+
+- No helper program any more. Tampermonkey saves into `chatgpt-export-ab` in the download folder, which can be a link to another place.
+- What is saved is remembered in Tampermonkey. **Read folder** in the bulk export brings that in line with the files that are really there.
+- The older copy of a changed chat stays in the folder, next to the new one.
+- Markdown and HTML files go to the downloads themselves, since Tampermonkey does not allow these types by default.
+- The script asks for `GM_download` instead of `GM_xmlhttpRequest`, and no longer for access to `127.0.0.1`.
+
 ## 3.1.0
 
 - Exports go to `~/.chatgpt-export-ab` instead of the download folder, through a small helper program in `helper/`. Browser downloads remain as a setting.
