@@ -3,7 +3,7 @@ import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: globalThis, GM_getValue: undefined, GM_setValue: undefined, GM_deleteValue: undefined, GM_addValueChangeListener: undefined, GM_setClipboard: undefined, GM_xmlhttpRequest: undefined }))
+vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: globalThis, GM_getValue: undefined, GM_setValue: undefined, GM_deleteValue: undefined, GM_addValueChangeListener: undefined, GM_setClipboard: undefined, GM_download: undefined }))
 const exportToJson = vi.hoisted(() => vi.fn())
 vi.mock('../src/exporter/json', async importOriginal => ({ ...await importOriginal<typeof import('../src/exporter/json')>(), exportToJson }))
 vi.mock('../src/exporter/image', () => ({ exportToPng: vi.fn() }))
@@ -81,12 +81,12 @@ describe('control', () => {
         expect(host.querySelector('[role="alert"]')!.textContent).toContain('Export failed: The server answered 500')
     })
 
-    it('says how to start the folder helper before it loads anything', async () => {
+    it('says that the folder is not available before it loads anything', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
-        await act(async () => updateSettings({ controlExpanded: true, destination: 'helper' }))
+        await act(async () => updateSettings({ controlExpanded: true, destination: 'folder' }))
         await act(async () => button('Export JSON').click())
         await flush()
-        expect(host.querySelector('[role="alert"]')!.textContent).toContain('The folder helper does not answer')
+        expect(host.querySelector('[role="alert"]')!.textContent).toContain('could not save into the folder')
         expect(exportToJson).not.toHaveBeenCalled()
     })
 

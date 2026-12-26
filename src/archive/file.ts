@@ -1,20 +1,28 @@
 import JSZip from 'jszip'
-import { saveFile } from '../utils/save'
+import { addToSavedRecord, entriesOf } from '../folder/record'
+import { save } from '../utils/save'
 import { addToZip, generateZip } from '../utils/zip'
 import type { ConversationArchive } from './build'
 import { packArchive, serializeConversation } from './build'
 
 /**
  * Saves one conversation as a file of its own: a plain .json, or a .zip with
- * the JSON, a manifest and the files when it has any. Returns where it is.
+ * the JSON, a manifest and the files when it has any. Returns where it is, and
+ * records the conversation as saved once the file is in the export folder.
  */
 export async function saveArchive(archive: ConversationArchive, nameFor: (ext: string) => string, { signal, onPacking }: { signal?: AbortSignal, onPacking?: () => void } = {}): Promise<string> {
-    if (archive.files.size === 0) return saveFile(nameFor('json'), 'application/json', serializeConversation(archive), signal)
-
-    onPacking?.()
-    const zip = new JSZip()
-    for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes)
-    const blob = await generateZip(zip)
-    signal?.throwIfAborted()
-    return saveFile(nameFor('zip'), 'application/zip', blob, signal)
+    let saved
+    if (archive.files.size === 0) {
+        saved = await save(nameFor('json'), 'application/json', serializeConversation(archive), signal)
+    }
+    else {
+        onPacking?.()
+        const zip = new JSZip()
+        for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes)
+        const blob = await generateZip(zip)
+        signal?.throwIfAborted()
+        saved = await save(nameFor('zip'), 'application/zip', blob, signal)
+    }
+    if (saved.inFolder) addToSavedRecord(entriesOf(archive.info))
+    return saved.path
 }

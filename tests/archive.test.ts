@@ -11,7 +11,7 @@ const settings = vi.hoisted(() => ({} as Partial<Settings>))
 const page = vi.hoisted(() => ({ chatId: '' }))
 const sleeps = vi.hoisted(() => [] as number[])
 
-vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
+vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {}, GM_getValue: undefined, GM_setValue: undefined, GM_deleteValue: undefined, GM_download: undefined }))
 vi.stubGlobal('location', { href: 'https://chatgpt.com/' })
 vi.stubGlobal('document', { cookie: '', title: '', documentElement: { lang: 'en' } })
 vi.mock('../src/page', () => ({
@@ -115,7 +115,7 @@ describe('archive of one conversation', () => {
     it('describes the conversation without making anything up', async () => {
         const { _archive: info } = (await exportOne(rich())).json as { _archive: ArchiveInfo }
         expect(info).toMatchObject({ schema: 'chatgpt-exporter-local/conversation', schema_version: '1.0.0', status: 'complete', issues: [], list_entry: null })
-        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version: '3.1.0', upstream_version: '2.44.0' })
+        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version: '3.2.0', upstream_version: '2.44.0' })
         expect(info.conversation).toEqual({
             id: RICH_ID,
             title: 'Hermes Configuration',

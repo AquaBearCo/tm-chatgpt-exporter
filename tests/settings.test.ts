@@ -41,7 +41,7 @@ describe('defaults', () => {
     it('gives a fresh install the specified values', async () => {
         const { getSettings } = await openTab()
         expect(getSettings()).toMatchObject({
-            destination: 'helper',
+            destination: 'folder',
             filenameFormat: 'ChatGPT_{export_date}_{export_time}_{chat_id}_{title}',
             primaryFormat: 'json',
             metadata: true,

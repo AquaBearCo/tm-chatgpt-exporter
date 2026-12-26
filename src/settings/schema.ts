@@ -1,8 +1,8 @@
 // 10 - Types
 export type ImageMode = 'embed' | 'omit' | 'files'
 export type PrimaryFormat = 'json' | 'markdown' | 'html'
-/** `helper`: the program in helper/ saves in its folder. `browser`: normal downloads. */
-export type Destination = 'helper' | 'browser'
+/** `folder`: a subfolder of the downloads, with a record of what is in it. `browser`: normal downloads. */
+export type Destination = 'folder' | 'browser'
 export type ControlPosition = 'bottom-left' | 'bottom-right'
 
 export interface ExportMeta {
@@ -41,7 +41,7 @@ export interface Settings {
 export const DEFAULT_FILENAME_FORMAT = 'ChatGPT_{export_date}_{export_time}_{chat_id}_{title}'
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = {
-    destination: 'helper',
+    destination: 'folder',
     filenameFormat: DEFAULT_FILENAME_FORMAT,
     primaryFormat: 'json',
     timestamps: true,
@@ -94,7 +94,7 @@ const isMetaList: Validator<ExportMeta[]> = (value) => {
 }
 
 const VALIDATORS: { [K in keyof Settings]: Validator<Settings[K]> } = {
-    destination: isOneOf('helper', 'browser'),
+    destination: isOneOf('folder', 'browser'),
     filenameFormat: isText(300),
     primaryFormat: isOneOf('json', 'markdown', 'html'),
     timestamps: isBoolean,

@@ -65,8 +65,8 @@ export function createFolderExportSession(): FolderExportSession {
 
 /**
  * Where Export All puts its files: one ZIP, straight into a folder the user
- * picked, replacing older copies, or one file per conversation for the helper,
- * which keeps track of them.
+ * picked, replacing older copies, or one file per conversation in the export folder,
+ * with a record of them.
  *
  * The picked folder is picked again for every export. Its handle could only be kept
  * in chatgpt.com's IndexedDB, where the page's own scripts can read it too,
@@ -74,7 +74,7 @@ export function createFolderExportSession(): FolderExportSession {
  */
 export type ExportTarget =
     | { kind: 'zip' }
-    | { kind: 'helper' }
+    | { kind: 'files' }
     | { kind: 'folder', directory: FileSystemDirectoryHandle, session?: FolderExportSession }
 
 type DirectoryPicker = (options?: { id?: string, mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>

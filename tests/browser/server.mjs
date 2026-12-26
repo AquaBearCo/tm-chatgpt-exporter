@@ -70,8 +70,6 @@ export function createState() {
         /** Files served at /install/<name>.user.js */
         scripts: {},
         delayMs: 0,
-        /** Port of the folder helper, or null while it is not running */
-        helperPort: null,
     }
 }
 
@@ -144,18 +142,7 @@ export async function startServer({ dir, state = createState(), allowHosts = [] 
     })
     await new Promise(resolve => tls.listen(0, '127.0.0.1', resolve))
     const refused = new Set()
-    const proxy = http.createServer((req, res) => {
-        // The folder helper's address leads to the helper of the test, never to the one of the user
-        const url = URL.canParse(req.url) ? new URL(req.url) : null
-        if (url?.host !== '127.0.0.1:47615' || !state.helperPort) return res.writeHead(403).end()
-        const host = `127.0.0.1:${state.helperPort}`
-        const forward = http.request({ host: '127.0.0.1', port: state.helperPort, method: req.method, path: url.pathname + url.search, headers: { ...req.headers, host } }, (answer) => {
-            res.writeHead(answer.statusCode, answer.headers)
-            answer.pipe(res)
-        })
-        forward.on('error', () => res.destroy())
-        req.pipe(forward)
-    })
+    const proxy = http.createServer((_req, res) => res.writeHead(403).end())
     proxy.on('connect', (req, client, head) => {
         const [host, port] = req.url.split(':')
         const local = host === 'chatgpt.com'

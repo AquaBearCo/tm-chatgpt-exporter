@@ -6,7 +6,7 @@ import { formatExportError, isFatalFileSystemError, isRejectedName, writeFileToF
 import { ensureUniqueFileName } from '../utils/filename'
 import { retryRateLimited } from '../utils/retry'
 import { saveFile } from '../utils/save'
-import { HelperError } from '../helper/client'
+import { FolderError } from '../folder/download'
 import { addToZip, generateZip } from '../utils/zip'
 import type { ApiConversationWithId, SkippedFile } from '../api'
 import type { BatchContext, BatchExportResult, ExportFailure } from '../utils/exportTarget'
@@ -45,7 +45,7 @@ export interface ArchiveBatchContext extends BatchContext {
 // 30 - Write one batch
 /**
  * One folder per conversation, each a complete archive on its own, and a
- * manifest that also lists what is missing. For the helper, one file per
+ * manifest that also lists what is missing. For `files`, one file per
  * conversation. A conversation that fails does not stop the others.
  */
 export async function exportAllToArchive({
@@ -93,7 +93,7 @@ export async function exportAllToArchive({
                 updateTime: conversation.update_time,
                 exportedAt,
             }
-            if (target.kind === 'helper') {
+            if (target.kind === 'files') {
                 await saveArchive(archive, ext => getFileNameWithFormat(format, ext, values))
             }
             else {
@@ -130,7 +130,7 @@ export async function exportAllToArchive({
             console.error(`[Exporter] Failed to export conversation ${conversation.id}:`, error)
             const reason = formatExportError(error)
             failed.push({ id: conversation.id, title: conversation.title || 'Untitled', reason })
-            if ((target.kind === 'folder' && isFatalFileSystemError(error)) || (error instanceof HelperError && error.fatal)) {
+            if ((target.kind === 'folder' && isFatalFileSystemError(error)) || (error instanceof FolderError && error.fatal)) {
                 abortedByFatalError = reason
                 break
             }

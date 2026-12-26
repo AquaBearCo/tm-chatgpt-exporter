@@ -1,7 +1,7 @@
 {
   "name": "chatgpt-exporter-ab-fork",
   "type": "module",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "packageManager": "pnpm@8.14.1",
   "title": "ChatGPT Exporter - AB Fork",
@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/package.mjs",
-    "test": "tsc --noEmit && vitest run && python3 -m unittest helper/test_helper.py",
+    "test": "tsc --noEmit && vitest run",
     "test:browser:setup": "bash tests/browser/setup.sh",
     "test:browser": "node tests/browser/run.mjs",
     "lint": "oxlint --deny-warnings && eslint .",

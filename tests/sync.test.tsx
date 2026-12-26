@@ -1,27 +1,27 @@
 // @vitest-environment happy-dom
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { startHelper } from './helperProgram'
+import { createDownloads } from './downloadFolder'
 
-/** The bulk dialog, the real API code and the real helper program. Only ChatGPT is a stand-in. */
-const gm = vi.hoisted(() => ({ request: undefined as unknown }))
+/** The bulk dialog, the real API code and files on the disk. ChatGPT and `GM_download` are stand-ins. */
+const gm = vi.hoisted(() => ({ download: undefined as unknown }))
 vi.mock('vite-plugin-monkey/dist/client', () => ({
     unsafeWindow: globalThis,
     GM_getValue: undefined,
     GM_setValue: undefined,
     GM_deleteValue: undefined,
     GM_addValueChangeListener: undefined,
-    get GM_xmlhttpRequest() { return gm.request },
+    get GM_download() { return gm.download },
 }))
 vi.mock('../src/utils/utils', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/utils')>(),
     sleep: () => new Promise(resolve => setTimeout(resolve, 0)),
 }))
 
-let helper: Awaited<ReturnType<typeof startHelper>>
+let downloads: ReturnType<typeof createDownloads>
 let host: HTMLDivElement
 /** Id → update time. `p…` chats are in a project that the main list leaves out. */
 let chats: Map<string, string>
@@ -29,9 +29,7 @@ let intercept: (path: string, params: URLSearchParams) => Response | Promise<Res
 let fetched: string[]
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } })
-const files = (folder = '') => existsSync(join(helper.folder, folder))
-    ? readdirSync(join(helper.folder, folder), { withFileTypes: true }).filter(f => f.isFile() && !f.name.startsWith('.')).map(f => f.name).sort()
-    : []
+const files = () => downloads.names()
 
 function stubChatGPT() {
     vi.stubGlobal('fetch', async (input: string | URL) => {
@@ -75,6 +73,12 @@ const click = async (label: string) => {
     await until(() => button(label) && !button(label)!.disabled)
     await act(async () => button(label)!.click())
 }
+/** Picks the export folder for "Read folder" */
+async function readFolder(picked: File[]) {
+    const input = document.body.querySelector<HTMLInputElement>('.ce-sync input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: picked, configurable: true })
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+}
 /** Opens the dialog the way a new page does, with nothing left in memory */
 async function openDialog() {
     render(null, host)
@@ -87,10 +91,10 @@ async function openDialog() {
 beforeAll(async () => {
     await import('../src/ui/ExportDialog')
 }, 30_000)
-beforeEach(async () => {
+beforeEach(() => {
     localStorage.clear()
-    helper = await startHelper()
-    gm.request = helper.gmRequest
+    downloads = createDownloads()
+    gm.download = downloads.gmDownload
     chats = new Map()
     intercept = () => undefined
     stubChatGPT()
@@ -102,7 +106,7 @@ beforeEach(async () => {
 afterEach(() => {
     render(null, host)
     host.remove()
-    helper.stop()
+    downloads.remove()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
 })
@@ -117,7 +121,7 @@ it('saves every chat once, and afterwards only what is new or changed', async ()
     await until(() => report().includes('All 231 conversations were exported completely'))
     expect(files()).toHaveLength(231)
     expect(files()[0]).toMatch(/^ChatGPT_\d{8}_\d{6}_c0_Chat-c0\.json$/)
-    expect(JSON.parse(readFileSync(join(helper.folder, files()[0]), 'utf8'))._archive.status).toBe('complete')
+    expect(JSON.parse(readFileSync(join(downloads.folder, files()[0]), 'utf8'))._archive.status).toBe('complete')
     await until(() => note().includes('0 new, 0 changed, 231 saved'))
 
     // A later visit
@@ -130,32 +134,35 @@ it('saves every chat once, and afterwards only what is new or changed', async ()
     // One chat goes on, one is new, and one file is deleted by hand
     chats.set('c5', '2026-02-01T00:00:00Z')
     chats.set('c999', '2026-02-02T00:00:00Z')
-    rmSync(join(helper.folder, files().find(name => name.includes('_c7_'))!))
+    rmSync(join(downloads.folder, files().find(name => name.includes('_c7_'))!))
     await openDialog()
+    await until(() => note().includes('saved'))
+    await readFolder(downloads.picked())
+    await until(() => note() === 'The folder holds 230 chats.')
     await click('Sync all chats')
     await until(() => report().includes('All 3 conversations'))
     expect(fetched.sort()).toEqual(['c5', 'c7', 'c999'])
-    expect(files()).toHaveLength(232)
-    expect(files('previous')).toHaveLength(1)
-    expect(files('previous')[0]).toContain('_c5_')
+    // The older copy of the changed chat stays next to the new one
+    expect(files()).toHaveLength(233)
+    expect(files().filter(name => name.includes('_c5_'))).toHaveLength(2)
 }, 60_000)
 
 it('goes on where an interrupted sync stopped', async () => {
     for (let i = 0; i < 25; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
-    // The helper stops during the second group of ten
+    // The disk is full during the second group of ten
     intercept = (path) => {
-        if (path.endsWith('/conversation/c12')) helper.setReachable(false)
+        if (path.endsWith('/conversation/c12')) downloads.failWith({ error: 'not_succeeded', details: 'FILE_NO_SPACE' })
         return undefined
     }
     await openDialog()
     await click('Sync all chats')
     await until(() => report().includes('Export stopped'))
-    expect(report()).toContain('does not answer')
+    expect(report()).toContain('FILE_NO_SPACE')
     expect(report()).toContain('Exported completely: 10')
     expect(files()).toHaveLength(10)
 
     intercept = () => undefined
-    helper.setReachable(true)
+    downloads.failWith(null)
     await openDialog()
     await click('Sync all chats')
     await until(() => report().includes('All 15 conversations'))
@@ -166,12 +173,18 @@ it('counts files that were put into the folder by hand', async () => {
     chats.set('c1', '2026-01-01T00:00:00Z')
     await openDialog()
     await until(() => note().includes('1 new'))
-    writeFileSync(join(helper.folder, 'copied.json'), JSON.stringify({ _archive: {
+    await click('Read folder')
+    await readFolder([new File(['{}'], 'other.json')])
+    await until(() => note().includes('nothing was changed'))
+    mkdirSync(downloads.folder)
+    writeFileSync(join(downloads.folder, 'copied.json'), JSON.stringify({ _archive: {
         schema: 'chatgpt-exporter-local/conversation',
         exported_at: '2026-01-02T00:00:00Z',
         status: 'complete',
         conversation: { id: 'c1', updated_at: '2026-01-01T00:00:00Z' },
     } }))
+    await readFolder(downloads.picked())
+    await until(() => note() === 'The folder holds 1 chats.')
     await click('Sync all chats')
     await until(() => note() === 'Everything is saved. 1 chats checked.')
 })
@@ -198,17 +211,13 @@ it('can be cancelled while it goes through the list', async () => {
     expect(fetched).toEqual([])
 })
 
-it('does not load anything while the helper is not running, and recovers', async () => {
+it('does not load anything when Tampermonkey cannot save into the folder', async () => {
     chats.set('c1', '2026-01-01T00:00:00Z')
-    helper.setReachable(false)
+    gm.download = undefined
     await openDialog()
-    await until(() => note().includes('does not answer') && document.body.querySelector('.ce-select-list input'))
-    expect(button('Sync all chats')).toBeUndefined()
-    await act(async () => document.body.querySelector<HTMLInputElement>('.ce-select-list input')!.click())
-    await click('Export')
-    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    await until(() => note().includes('1 new'))
+    await click('Sync all chats')
+    await until(() => note().includes('GM_download is missing'))
     expect(fetched).toEqual([])
-    helper.setReachable(true)
-    await click('Try again')
-    await until(() => button('Sync all chats'))
+    expect(files()).toEqual([])
 })

@@ -6,8 +6,7 @@
 //   HEADED=1 node tests/browser/run.mjs   with a window
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { DIR, createProfile, importPackage, installScript, startFirefox } from './firefox.mjs'
@@ -112,11 +111,11 @@ const zipJson = async (zip, path) => JSON.parse(await zip.file(path).async('stri
 const tests = []
 const test = (name, body) => tests.push({ name, body })
 
-/** For the tests of normal downloads. The folder helper has its own test. */
+/** For the tests of normal downloads. The export folder has its own test. */
 const useDownloads = () => change(() => setValue('Save Exports To', 'browser'))
 
 const DEFAULTS = {
-    destination: 'helper',
+    destination: 'folder',
     file: 'ChatGPT_{export_date}_{export_time}_{chat_id}_{title}',
     format: 'json',
     images: 'files',
@@ -520,48 +519,40 @@ test('a rate limit pauses the bulk export as the server asks, and the batch size
     state.intercept = null
 })
 
-test('the folder helper: one file per chat, and a second sync fetches nothing', async () => {
-    const folder = join(profile.root, 'exports')
-    const saved = () => readdirSync(folder).filter(name => /\.(?:json|zip)$/.test(name) && !name.startsWith('.'))
+test('the export folder: one file per chat, and a second sync fetches nothing', async () => {
+    const folder = join(profile.downloads, 'chatgpt-export-ab')
+    const target = join(profile.root, '.exports')
+    const saved = () => readdirSync(target).filter(name => /\.(?:json|zip)$/.test(name))
     const note = () => run(`return document.querySelector('${HOST} .ce-sync-text')?.textContent ?? ''`)
+    // A link to a hidden folder, as the README describes
+    mkdirSync(target)
+    symlinkSync(target, folder)
     await open(chatUrl(RICH_ID))
-    await change(() => setValue('Save Exports To', 'helper'))
+    await change(() => setValue('Save Exports To', 'folder'))
+    const before = downloads().length
     await click('Export JSON')
-    await until(async () => (await status()).includes('folder helper does not answer'), 'the message without a helper')
-
-    const helper = spawn('python3', ['helper/chatgpt_export_helper.py', '--folder', folder, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] })
-    try {
-        state.helperPort = await new Promise(resolve => helper.stdout.once('data', data => resolve(Number(/port (\d+)/.exec(String(data))[1]))))
-        const before = downloads().length
-        await click('Export JSON')
-        await until(async () => (await status()).includes('Export complete'), 'the export into the folder')
-        assert.equal(saved().length, 1)
-        const zip = await JSZip.loadAsync(readFileSync(join(folder, saved()[0])))
-        const manifest = await zipJson(zip, 'manifest.json')
-        for (const file of manifest.files) {
-            assert.equal(createHash('sha256').update(await zip.file(file.path).async('nodebuffer')).digest('hex'), file.sha256, file.path)
-        }
-
-        const total = state.account.size
-        await click('Bulk export…')
-        await click('Sync all chats')
-        await until(async () => (await report()).includes('were exported completely'), 'the sync', 240_000)
-        assert.equal(saved().length, total)
-        await until(async () => (await note()).includes('0 new, 0 changed'), 'the new state of the folder')
-        writeFileSync(join(shots, 'synced.png'), await driver.takeScreenshot(), 'base64')
-
-        await open(chatUrl(RICH_ID))
-        const from = state.requests.length
-        await click('Bulk export…')
-        await click('Sync all chats')
-        await until(async () => (await note()).includes(`${total} chats checked`), 'the second sync')
-        assert.deepEqual(state.requests.slice(from).filter(({ path }) => /\/conversation\//.test(path)), [])
-        assert.equal(downloads().length, before)
+    await until(async () => (await status()).includes('Export complete'), 'the export into the folder')
+    assert.equal(saved().length, 1)
+    const zip = await JSZip.loadAsync(readFileSync(join(target, saved()[0])))
+    const manifest = await zipJson(zip, 'manifest.json')
+    for (const file of manifest.files) {
+        assert.equal(createHash('sha256').update(await zip.file(file.path).async('nodebuffer')).digest('hex'), file.sha256, file.path)
     }
-    finally {
-        helper.kill()
-        state.helperPort = null
-    }
+
+    await click('Bulk export…')
+    await click('Sync all chats')
+    await until(async () => (await report()).includes('were exported completely'), 'the sync', 240_000)
+    assert.equal(saved().length, state.account.size)
+    await until(async () => (await note()).includes('0 new, 0 changed'), 'the new state of the folder')
+    writeFileSync(join(shots, 'synced.png'), await driver.takeScreenshot(), 'base64')
+
+    await open(chatUrl(RICH_ID))
+    const from = state.requests.length
+    await click('Bulk export…')
+    await click('Sync all chats')
+    await until(async () => (await note()).includes(`${state.account.size} chats checked`), 'the second sync')
+    assert.deepEqual(state.requests.slice(from).filter(({ path }) => /\/conversation\//.test(path)), [])
+    assert.equal(downloads().length, before)
     await open(chatUrl(RICH_ID))
     await useDownloads()
 })

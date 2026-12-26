@@ -13,6 +13,8 @@ export const KEY_EXPORTED_UPDATE_TIMES = 'exporter:exported_update_times'
 export const KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT = 'exporter:exported_update_times_by_format'
 /** Conversations whose last export failed or was partial, by format. Holds ids and times only. */
 export const KEY_FAILED_EXPORTS = 'exporter:failed_exports'
+/** What is in the export folder, by conversation. Holds ids, times and a status only. */
+export const KEY_FOLDER_RECORD = 'exporter:folder_record'
 
 // 20 - Conversation list
 /** Conversations per request to the list API. The export batch size is a setting. */
