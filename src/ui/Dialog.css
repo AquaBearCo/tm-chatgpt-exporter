@@ -411,6 +411,44 @@
     color: var(--ce-text-tertiary);
 }
 
+.ce-sync {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.ce-sync .ce-button {
+    flex-shrink: 0;
+}
+
+.ce-sync-text {
+    min-width: 0;
+    font-size: 0.8rem;
+    color: var(--ce-text-secondary);
+}
+
+.ce-sync-error {
+    color: var(--ce-danger);
+}
+
+.ce-saved-state {
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    color: var(--ce-text-tertiary);
+}
+
+.ce-saved-state-new,
+.ce-saved-state-changed {
+    color: var(--ce-accent);
+    font-weight: 600;
+}
+
+.ce-saved-state-incomplete {
+    color: var(--ce-danger);
+}
+
 .ce-folder-option {
     display: flex;
     align-items: center;

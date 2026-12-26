@@ -4,7 +4,8 @@ import { baseUrl } from '../constants'
 import { t } from '../messages'
 import { getSettings } from '../settings/store'
 import { transformContentReferences } from '../utils/citations'
-import { downloadFile, getFileNameWithFormat } from '../utils/download'
+import { getFileNameWithFormat } from '../utils/download'
+import { saveFile } from '../utils/save'
 import { addConversationFilesToZip, saveConversationFiles, toMarkdownUrl } from '../utils/conversationFiles'
 import { runBatchExport } from '../utils/exportTarget'
 import { addImageFilesToZip, extractImageFiles } from '../utils/imageFiles'
@@ -52,15 +53,14 @@ export async function exportToMarkdown(control: ExportControl = {}): Promise<Exp
     control.signal?.throwIfAborted()
     // A conversation without images or files stays a plain Markdown file
     if (assets.size === 0 && files.size === 0) {
-        downloadFile(fileName, 'text/markdown', markdown)
+        fileName = await saveFile(fileName, 'text/markdown', markdown, control.signal)
     }
     else {
         const zip = new JSZip()
         zip.file(fileName, markdown)
         addImageFilesToZip(zip, assets)
         addConversationFilesToZip(zip, files)
-        fileName = nameFor('zip')
-        downloadFile(fileName, 'application/zip', await generateZip(zip))
+        fileName = await saveFile(nameFor('zip'), 'application/zip', await generateZip(zip), control.signal)
     }
 
     return { fileName, warnings: [...warnings, ...fileWarnings(skippedFiles)] }

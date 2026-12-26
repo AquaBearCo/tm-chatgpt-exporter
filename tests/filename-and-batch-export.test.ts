@@ -24,6 +24,12 @@ vi.mock('../src/utils/storage', () => ({
         set: (key: string, val: unknown) => storageMap.set(key, val),
     },
 }))
+vi.mock('../src/utils/save', () => ({
+    saveFile: async (name: string, type: string, content: string | Blob) => {
+        downloadFile(name, type, content)
+        return name
+    },
+}))
 vi.mock('../src/utils/download', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/download')>(),
     downloadFile,

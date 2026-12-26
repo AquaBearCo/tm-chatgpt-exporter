@@ -16,7 +16,7 @@ vi.mock('../src/page', () => ({}))
 vi.mock('../src/temporaryChat', () => ({}))
 vi.mock('../src/settings/store', async () => {
     const { DEFAULT_SETTINGS } = await import('../src/settings/schema')
-    return { getSettings: () => ({ ...DEFAULT_SETTINGS, ...settings }) }
+    return { getSettings: () => ({ ...DEFAULT_SETTINGS, destination: 'browser', ...settings }) }
 })
 vi.mock('../src/utils/download', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/download')>(),

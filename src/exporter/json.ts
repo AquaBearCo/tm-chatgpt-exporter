@@ -1,13 +1,13 @@
-import JSZip from 'jszip'
 import { processConversation } from '../api'
 import { t } from '../messages'
 import { getSettings } from '../settings/store'
 import { convertToOoba, convertToTavern } from '../utils/conversion'
-import { buildBulkFileName, downloadFile, getFileNameWithFormat } from '../utils/download'
+import { buildBulkFileName, getFileNameWithFormat } from '../utils/download'
 import { runBatchExport } from '../utils/exportTarget'
 import { retryRateLimited } from '../utils/retry'
-import { addToZip, generateZip } from '../utils/zip'
-import { buildArchive, listProblems, packArchive, serializeConversation } from '../archive/build'
+import { saveFile } from '../utils/save'
+import { buildArchive, listProblems } from '../archive/build'
+import { saveArchive } from '../archive/file'
 import type { DownloadCache } from '../archive/assets'
 import type { ApiConversationWithId } from '../api'
 import type { BatchContext, BatchExportResult } from '../utils/exportTarget'
@@ -41,20 +41,7 @@ export async function exportToJson(control: ExportControl = {}): Promise<ExportO
         updateTime: conversation.update_time,
         exportedAt,
     })
-    let fileName: string
-    if (archive.files.size === 0) {
-        fileName = nameFor('json')
-        downloadFile(fileName, 'application/json', serializeConversation(archive))
-    }
-    else {
-        fileName = nameFor('zip')
-        control.onStatus?.(t('Status Packing'))
-        const zip = new JSZip()
-        for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes)
-        const blob = await generateZip(zip)
-        control.signal?.throwIfAborted()
-        downloadFile(fileName, 'application/zip', blob)
-    }
+    const fileName = await saveArchive(archive, nameFor, { signal: control.signal, onPacking: () => control.onStatus?.(t('Status Packing')) })
     return { fileName, warnings: [...warnings, ...fileWarnings(listProblems(archive))] }
 }
 
@@ -67,7 +54,7 @@ export async function exportToOfficialJson(control: ExportControl = {}): Promise
 // One file holds the whole batch, so it cannot go into a folder: a partial batch would replace a full one.
 export async function exportAllToOfficialJson({ conversations, projectName, partInfo, exportedAt }: BatchContext): Promise<BatchExportResult> {
     const fileName = buildBulkFileName({ kind: 'openai-json', ext: 'json', projectName, partInfo, exportedAt })
-    downloadFile(fileName, 'application/json', JSON.stringify(conversations))
+    await saveFile(fileName, 'application/json', JSON.stringify(conversations))
     return { succeeded: conversations, failed: [] }
 }
 
@@ -103,7 +90,7 @@ export async function exportToOoba(control: ExportControl = {}): Promise<ExportO
     return saveText(`${getSettings().filenameFormat}.ooba`, 'json', convertToOoba(processConversation(conversation)), conversation, chatId, exportedAt, warnings)
 }
 
-function saveText(format: string, ext: string, content: string, conversation: ApiConversationWithId, chatId: string, exportedAt: Date, warnings: string[]): ExportOutcome {
+async function saveText(format: string, ext: string, content: string, conversation: ApiConversationWithId, chatId: string, exportedAt: Date, warnings: string[]): Promise<ExportOutcome> {
     const fileName = getFileNameWithFormat(format, ext, {
         title: conversation.title,
         chatId,
@@ -111,6 +98,5 @@ function saveText(format: string, ext: string, content: string, conversation: Ap
         updateTime: conversation.update_time,
         exportedAt,
     })
-    downloadFile(fileName, ext === 'jsonl' ? 'application/json-lines' : 'application/json', content)
-    return { fileName, warnings }
+    return { fileName: await saveFile(fileName, ext === 'jsonl' ? 'application/json-lines' : 'application/json', content), warnings }
 }

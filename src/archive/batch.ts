@@ -1,10 +1,12 @@
 import JSZip from 'jszip'
 import { t } from '../messages'
 import { getSettings } from '../settings/store'
-import { buildBulkFileName, downloadFile, getFileNameWithFormat } from '../utils/download'
+import { buildBulkFileName, getFileNameWithFormat } from '../utils/download'
 import { formatExportError, isFatalFileSystemError, isRejectedName, writeFileToFolder } from '../utils/exportTarget'
 import { ensureUniqueFileName } from '../utils/filename'
 import { retryRateLimited } from '../utils/retry'
+import { saveFile } from '../utils/save'
+import { HelperError } from '../helper/client'
 import { addToZip, generateZip } from '../utils/zip'
 import type { ApiConversationWithId, SkippedFile } from '../api'
 import type { BatchContext, BatchExportResult, ExportFailure } from '../utils/exportTarget'
@@ -12,6 +14,7 @@ import type { DownloadCache } from './assets'
 import type { ConversationArchive } from './build'
 import type { ArchiveStatus, SourceKind } from './schema'
 import { EXPORTER, buildArchive, listProblems, packArchive } from './build'
+import { saveArchive } from './file'
 import { ARCHIVE_SCHEMA_VERSION, BULK_SCHEMA } from './schema'
 
 // 10 - Bulk manifest
@@ -42,8 +45,8 @@ export interface ArchiveBatchContext extends BatchContext {
 // 30 - Write one batch
 /**
  * One folder per conversation, each a complete archive on its own, and a
- * manifest that also lists what is missing. A conversation that fails does
- * not stop the others.
+ * manifest that also lists what is missing. For the helper, one file per
+ * conversation. A conversation that fails does not stop the others.
  */
 export async function exportAllToArchive({
     format,
@@ -83,34 +86,39 @@ export async function exportAllToArchive({
                 { signal, onWait: n => onStatus?.(t('Status Waiting', { n })) },
             )
             const { info } = archive
-            let folder = ensureUniqueFileName(getFileNameWithFormat(format, 'dir', {
+            const values = {
                 title: conversation.title,
                 chatId: conversation.id,
                 createTime: conversation.create_time,
                 updateTime: conversation.update_time,
                 exportedAt,
-                maxLength: MAX_FOLDER_NAME,
-            }).replace(/\.dir$/, ''), usedNames, '')
-            const files = await packArchive(archive)
-            try {
-                for (const [path, bytes] of files) await write(`${folder}/${path}`, bytes)
             }
-            catch (error) {
-                if (target.kind !== 'folder' || !isRejectedName(error)) throw error
-                console.warn(`[Exporter] "${folder}" was rejected, saving as "${conversation.id}"`, error)
-                folder = conversation.id
-                for (const [path, bytes] of files) await write(`${folder}/${path}`, bytes)
+            if (target.kind === 'helper') {
+                await saveArchive(archive, ext => getFileNameWithFormat(format, ext, values))
             }
+            else {
+                let folder = ensureUniqueFileName(getFileNameWithFormat(format, 'dir', { ...values, maxLength: MAX_FOLDER_NAME }).replace(/\.dir$/, ''), usedNames, '')
+                const files = await packArchive(archive)
+                try {
+                    for (const [path, bytes] of files) await write(`${folder}/${path}`, bytes)
+                }
+                catch (error) {
+                    if (target.kind !== 'folder' || !isRejectedName(error)) throw error
+                    console.warn(`[Exporter] "${folder}" was rejected, saving as "${conversation.id}"`, error)
+                    folder = conversation.id
+                    for (const [path, bytes] of files) await write(`${folder}/${path}`, bytes)
+                }
 
-            const count = (status: string) => info.assets.filter(asset => asset.status === status).length
-            entries.push({
-                id: info.conversation.id,
-                title: info.conversation.title,
-                path: folder,
-                status: info.status,
-                updated_at: info.conversation.updated_at,
-                assets: { saved: count('saved'), failed: count('failed'), excluded: count('excluded') },
-            })
+                const count = (status: string) => info.assets.filter(asset => asset.status === status).length
+                entries.push({
+                    id: info.conversation.id,
+                    title: info.conversation.title,
+                    path: folder,
+                    status: info.status,
+                    updated_at: info.conversation.updated_at,
+                    assets: { saved: count('saved'), failed: count('failed'), excluded: count('excluded') },
+                })
+            }
             succeeded.push(conversation)
             if (info.status === 'partial') {
                 partialIds.push(conversation.id)
@@ -122,7 +130,7 @@ export async function exportAllToArchive({
             console.error(`[Exporter] Failed to export conversation ${conversation.id}:`, error)
             const reason = formatExportError(error)
             failed.push({ id: conversation.id, title: conversation.title || 'Untitled', reason })
-            if (target.kind === 'folder' && isFatalFileSystemError(error)) {
+            if ((target.kind === 'folder' && isFatalFileSystemError(error)) || (error instanceof HelperError && error.fatal)) {
                 abortedByFatalError = reason
                 break
             }
@@ -151,7 +159,7 @@ export async function exportAllToArchive({
         if (zip) {
             await write('manifest.json', manifest)
             onStatus?.(t('Status Packing'))
-            downloadFile(name, 'application/zip', await generateZip(zip))
+            await saveFile(name, 'application/zip', await generateZip(zip))
         }
         else {
             await write(name.replace(/\.zip$/, '.manifest.json'), manifest)

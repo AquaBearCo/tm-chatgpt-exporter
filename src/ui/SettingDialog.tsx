@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact'
 import { fetchConversation, getKnownTitle } from '../api'
 import { baseUrl } from '../constants'
 import { getCurrentTitle } from '../exporter/current'
+import { DEFAULT_FOLDER, getHelperStatus } from '../helper/client'
 import { t } from '../messages'
 import { getChatIdFromUrl, isSharePage } from '../page'
 import { BATCH_SIZE, LIST_LIMIT } from '../settings/schema'
@@ -11,7 +12,8 @@ import { useSettings, useSettingsSaveError } from '../settings/useSettings'
 import { getFileNameWithFormat } from '../utils/download'
 import { EXPORTER_NAME, EXPORTER_VERSION } from '../version'
 import type { MessageKey } from '../messages'
-import type { ControlPosition, ExportMeta, ImageMode, PrimaryFormat, Settings } from '../settings/schema'
+import type { HelperStatus } from '../helper/client'
+import type { ControlPosition, Destination, ExportMeta, ImageMode, PrimaryFormat, Settings } from '../settings/schema'
 import { Dialog } from './Dialog'
 import { IconCross, IconTrash } from './Icons'
 import { Toggle } from './Toggle'
@@ -159,7 +161,41 @@ function MetadataCard() {
     )
 }
 
-// 40 - Dialog
+// 40 - Destination, with a check that the helper runs
+function DestinationCard() {
+    const { destination } = useSettings()
+    const [status, setStatus] = useState<HelperStatus | null>(null)
+    const [error, setError] = useState('')
+    useEffect(() => {
+        if (destination !== 'helper') return
+        let current = true
+        setError('')
+        getHelperStatus().then(
+            (answer) => { if (current) setStatus(answer) },
+            (reason) => { if (current) setError(reason instanceof Error ? reason.message : String(reason)) },
+        )
+        return () => {
+            current = false
+        }
+    }, [destination])
+    return (
+        <Card title="Destination" description="Destination Description">
+            <Select<Destination>
+                label="Destination"
+                value={destination}
+                options={[['helper', status?.folder ?? DEFAULT_FOLDER], ['browser', t('Destination Browser')]]}
+                onChange={value => updateSettings({ destination: value })}
+            />
+            {destination === 'helper' && (
+                <p className="ce-setting-preview-line" role="status">
+                    {error || (status ? t('Helper Connected', { version: status.version, folder: status.folder }) : t('Helper Checking'))}
+                </p>
+            )}
+        </Card>
+    )
+}
+
+// 50 - Dialog
 interface SettingDialogProps {
     open: boolean
     onOpenChange: (value: boolean) => void
@@ -187,6 +223,7 @@ function SettingContent({ onClose }: { onClose: () => void }) {
             {saveError && <p className="ce-setting-error" role="alert">{t('Settings Not Saved', { error: saveError })}</p>}
             <div className="ce-dialog-body">
                 <dl className="ce-setting-list">
+                    <DestinationCard />
                     <Card title="Primary Format" description="Primary Format Description">
                         <Select<PrimaryFormat>
                             label="Primary Format"

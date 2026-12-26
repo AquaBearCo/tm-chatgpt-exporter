@@ -3,7 +3,7 @@ import { render } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: globalThis, GM_getValue: undefined, GM_setValue: undefined, GM_deleteValue: undefined, GM_addValueChangeListener: undefined, GM_setClipboard: undefined }))
+vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: globalThis, GM_getValue: undefined, GM_setValue: undefined, GM_deleteValue: undefined, GM_addValueChangeListener: undefined, GM_setClipboard: undefined, GM_xmlhttpRequest: undefined }))
 const exportToJson = vi.hoisted(() => vi.fn())
 vi.mock('../src/exporter/json', async importOriginal => ({ ...await importOriginal<typeof import('../src/exporter/json')>(), exportToJson }))
 vi.mock('../src/exporter/image', () => ({ exportToPng: vi.fn() }))
@@ -21,6 +21,7 @@ beforeEach(async () => {
     localStorage.clear()
     initSettings()
     resetSettings()
+    updateSettings({ destination: 'browser' })
     exportToJson.mockReset()
     host = createHost()!
     document.documentElement.append(host)
@@ -78,6 +79,15 @@ describe('control', () => {
         await act(async () => button('Export JSON').click())
         await flush()
         expect(host.querySelector('[role="alert"]')!.textContent).toContain('Export failed: The server answered 500')
+    })
+
+    it('says how to start the folder helper before it loads anything', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        await act(async () => updateSettings({ controlExpanded: true, destination: 'helper' }))
+        await act(async () => button('Export JSON').click())
+        await flush()
+        expect(host.querySelector('[role="alert"]')!.textContent).toContain('The folder helper does not answer')
+        expect(exportToJson).not.toHaveBeenCalled()
     })
 
     it('cancels a running export', async () => {

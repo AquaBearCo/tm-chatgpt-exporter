@@ -5,7 +5,8 @@ import { getUserAvatar } from '../page'
 import { getSettings } from '../settings/store'
 import templateHtml from '../template.html?raw'
 import { transformContentReferences } from '../utils/citations'
-import { downloadFile, getFileNameWithFormat } from '../utils/download'
+import { getFileNameWithFormat } from '../utils/download'
+import { saveFile } from '../utils/save'
 import { runBatchExport } from '../utils/exportTarget'
 import { protectMath, toBracketDelimiters } from '../utils/latex'
 import { toHtml } from '../utils/markdown'
@@ -38,9 +39,9 @@ export async function exportToHtml(control: ExportControl = {}): Promise<ExportO
         exportedAt,
     })
     control.signal?.throwIfAborted()
-    downloadFile(fileName, 'text/html', standardizeLineBreaks(html))
+    const savedAs = await saveFile(fileName, 'text/html', standardizeLineBreaks(html), control.signal)
 
-    return { fileName, warnings: [...warnings, ...fileWarnings(skippedFiles)] }
+    return { fileName: savedAs, warnings: [...warnings, ...fileWarnings(skippedFiles)] }
 }
 
 export async function exportAllToHtml(context: BatchContext): Promise<BatchExportResult> {

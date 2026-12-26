@@ -10,6 +10,12 @@ vi.mock('@zumer/snapdom', () => ({ snapdom: mocks.snapdom }))
 vi.mock('vite-plugin-monkey/dist/client', () => ({ unsafeWindow: {} }))
 vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
+vi.mock('../src/utils/save', () => ({
+    saveFile: async (name: string, type: string, content: Blob) => {
+        mocks.downloadFile(name, type, content)
+        return name
+    },
+}))
 vi.mock('../src/utils/download', () => ({
     downloadFile: mocks.downloadFile,
     getFileNameWithFormat: (_format: string, ext: string) => `conversation.${ext}`,

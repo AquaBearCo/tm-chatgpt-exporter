@@ -3,7 +3,8 @@ import { unsafeWindow } from 'vite-plugin-monkey/dist/client'
 import type { ApiConversationWithId, SkippedFile } from '../api'
 import type { ExportMeta } from '../settings/schema'
 import type { PartInfo } from './download'
-import { buildBulkFileName, downloadFile } from './download'
+import { buildBulkFileName } from './download'
+import { saveFile } from './save'
 import { ensureUniqueFileName } from './filename'
 import { addConversationFilesToZip } from './conversationFiles'
 import { addImageFilesToZip } from './imageFiles'
@@ -63,15 +64,17 @@ export function createFolderExportSession(): FolderExportSession {
 }
 
 /**
- * Where Export All puts its files: one ZIP download, or straight into a
- * folder the user picked, replacing older copies.
+ * Where Export All puts its files: one ZIP, straight into a folder the user
+ * picked, replacing older copies, or one file per conversation for the helper,
+ * which keeps track of them.
  *
- * The folder is picked again for every export. Its handle could only be kept
+ * The picked folder is picked again for every export. Its handle could only be kept
  * in chatgpt.com's IndexedDB, where the page's own scripts can read it too,
  * and the userscript storage holds JSON only.
  */
 export type ExportTarget =
     | { kind: 'zip' }
+    | { kind: 'helper' }
     | { kind: 'folder', directory: FileSystemDirectoryHandle, session?: FolderExportSession }
 
 type DirectoryPicker = (options?: { id?: string, mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>
@@ -295,7 +298,7 @@ export async function runBatchExport({
     if (!isFolder && succeeded.length > 0) {
         addImageFilesToZip(zip!, zipAssets)
         addConversationFilesToZip(zip!, zipFiles)
-        downloadFile(buildBulkFileName({ kind, ext: 'zip', projectName, partInfo, exportedAt }), 'application/zip', await generateZip(zip!))
+        await saveFile(buildBulkFileName({ kind, ext: 'zip', projectName, partInfo, exportedAt }), 'application/zip', await generateZip(zip!))
     }
 
     return { succeeded, failed, abortedByFatalError, skippedFiles, partialIds }

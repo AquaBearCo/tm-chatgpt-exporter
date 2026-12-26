@@ -14,6 +14,12 @@ vi.mock('../src/messages', () => ({ t: (key: string) => key }))
 vi.mock('../src/page', () => ({ getUserAvatar: async () => '', checkIfConversationStarted: () => true }))
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/utils/storage', () => ({ ScriptStorage: { get: () => null } }))
+vi.mock('../src/utils/save', () => ({
+    saveFile: async (name: string, type: string, content: string | Blob) => {
+        downloadFile(name, type, content)
+        return name
+    },
+}))
 vi.mock('../src/utils/download', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/download')>(),
     downloadFile,

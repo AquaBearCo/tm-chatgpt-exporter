@@ -11,16 +11,20 @@ import { exportAllToMarkdown } from '../exporter/markdown'
 import { refreshConversationList } from '../utils/conversationList'
 import { getSettings, updateSettings } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
-import { downloadFile } from '../utils/download'
 import { filterByExportStatus, markExported, toMs, updateFailedExports } from '../utils/exportHistory'
 import { canSaveToFolder, createFolderExportSession, formatExportError, pickExportFolder, withChatId } from '../utils/exportTarget'
 import { collectConversations } from '../utils/importFiles'
 import { RequestQueue } from '../utils/queue'
+import { assertCanSave, saveFile } from '../utils/save'
+import { getSavedIndex } from '../helper/client'
+import { countSavedStates, filterBySavedState, needsSync, savedStateOf } from '../helper/saved'
+import { listAllConversations } from '../helper/sync'
 import { sleep, timestamp } from '../utils/utils'
 import type { ApiConversationItem, ApiConversationWithId, ApiProjectInfo, ConversationListPage, HiddenProjectScan, ProjectConversationList, SkippedFile } from '../api'
 import type { DownloadCache } from '../archive/assets'
 import type { ConversationArchive } from '../archive/build'
 import type { ArchiveBatchContext } from '../archive/batch'
+import type { SavedIndex } from '../helper/client'
 import type { PrimaryFormat } from '../settings/schema'
 import type { ExportStatus } from '../utils/exportHistory'
 import type { BatchExportResult, ExportFailure, ExportTarget } from '../utils/exportTarget'
@@ -115,7 +119,7 @@ function buildFailureReportTxt(report: ExportReport): string {
     return lines.join('\n')
 }
 
-function downloadFailureReport(report: ExportReport, format: 'json' | 'txt') {
+async function saveFailureReport(report: ExportReport, format: 'json' | 'txt') {
     const stamp = timestamp()
     if (format === 'json') {
         const payload = {
@@ -132,10 +136,14 @@ function downloadFailureReport(report: ExportReport, format: 'json' | 'txt') {
             failures: report.failed,
             ...(report.skippedFiles.length > 0 ? { skippedFiles: report.skippedFiles } : {}),
         }
-        downloadFile(`ChatGPT_export-failures_${stamp}.json`, 'application/json', JSON.stringify(payload, null, 2))
+        await saveFile(`ChatGPT_export-failures_${stamp}.json`, 'application/json', JSON.stringify(payload, null, 2))
         return
     }
-    downloadFile(`ChatGPT_export-failures_${stamp}.txt`, 'text/plain;charset=utf-8', buildFailureReportTxt(report))
+    await saveFile(`ChatGPT_export-failures_${stamp}.txt`, 'text/plain;charset=utf-8', buildFailureReportTxt(report))
+}
+
+function downloadFailureReport(report: ExportReport, format: 'json' | 'txt') {
+    saveFailureReport(report, format).catch(error => alert(t('Export Failed', { error: formatExportError(error) })))
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +255,8 @@ interface ConversationSelectProps {
     error: string
     /** The chosen export format. Export status is tracked per format. */
     exportType: string
+    /** What the helper's folder holds, when this format is tracked there */
+    savedIndex: SavedIndex | null
 }
 
 const ConversationSelect: FC<ConversationSelectProps> = ({
@@ -257,6 +267,7 @@ const ConversationSelect: FC<ConversationSelectProps> = ({
     loading,
     error,
     exportType,
+    savedIndex,
 }) => {
     const [query, setQuery] = useState('')
     const lastClickedIndex = useRef<number>(-1)
@@ -284,8 +295,10 @@ const ConversationSelect: FC<ConversationSelectProps> = ({
 
     const selectByExportStatus = useCallback((status: ExportStatus) => {
         lastClickedIndex.current = -1
-        setSelected(filterByExportStatus(filtered, status, exportType))
-    }, [filtered, setSelected, exportType])
+        setSelected(savedIndex
+            ? filterBySavedState(filtered, status, savedIndex, exportType)
+            : filterByExportStatus(filtered, status, exportType))
+    }, [filtered, setSelected, exportType, savedIndex])
 
     return (
         <>
@@ -405,6 +418,7 @@ const ConversationSelect: FC<ConversationSelectProps> = ({
                 {error && <li className="ce-select-item">{t('Error')}: {error}</li>}
                 {filtered.map((c, index) => {
                     const isSelected = selected.some(x => x.id === c.id)
+                    const state = savedIndex && savedStateOf(c, savedIndex)
                     return (
                         <li
                             className="ce-select-item"
@@ -437,6 +451,7 @@ const ConversationSelect: FC<ConversationSelectProps> = ({
                                     setSelected(checked ? [...selected, c] : selected.filter(x => x.id !== c.id))
                                 }}
                             />
+                            {state && <span className={`ce-saved-state ce-saved-state-${state}`}>{t(`State ${state}`)}</span>}
                             {c.is_starred && <span className="ce-starred" title={t('Starred')}>★</span>}
                             <span
                                 className={`ce-select-item-meta${sortField === 'create_time' ? ' ce-select-item-meta-active' : ''}`}
@@ -487,6 +502,12 @@ interface BulkFormat {
 
 const JSON_ARCHIVE = 'JSON (ZIP)'
 
+/** The helper gets one file per conversation, saved after every few, so a closed tab loses little */
+const HELPER_BATCH_SIZE = 10
+
+/** Why a request was stopped, when the dialog was closed */
+const CLOSED = new Error('The dialog was closed')
+
 const BULK_FORMATS: BulkFormat[] = [
     { key: JSON_ARCHIVE, label: 'JSON archive (ZIP)', export: exportAllToArchive, folder: true, images: false },
     { key: 'Markdown', label: 'Markdown', export: exportAllToMarkdown, folder: true, images: true },
@@ -517,7 +538,7 @@ interface DialogContentProps {
 }
 
 const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
-    const { listLimit: exportAllLimit, batchSize, saveToFolder } = useSettings()
+    const { listLimit: exportAllLimit, batchSize, saveToFolder, destination } = useSettings()
 
     const fileInputRef = useRef<HTMLInputElement>(null)
     const [exportSource, setExportSource] = useState<ExportSource>('API')
@@ -541,16 +562,21 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
     const [processing, setProcessing] = useState(false)
+    /** While a sync goes through the chat list */
+    const [syncing, setSyncing] = useState(false)
 
     const [selected, setSelected] = useState<ApiConversationItem[]>([])
     const [exportType, setExportType] = useState(() => PRIMARY_KEYS[getSettings().primaryFormat])
     const folderSupported = useMemo(() => canSaveToFolder(), [])
-    const folderAvailable = folderSupported && !!BULK_FORMATS.find(o => o.key === exportType)?.folder
+    const toHelper = destination === 'helper'
+    /** JSON archives in the helper's folder are compared with the list */
+    const tracked = toHelper && exportType === JSON_ARCHIVE
+    const folderAvailable = !toHelper && folderSupported && !!BULK_FORMATS.find(o => o.key === exportType)?.folder
     const toFolder = folderAvailable && saveToFolder
     // Picked when Export is clicked, read by every batch of that export
     const targetRef = useRef<ExportTarget>({ kind: 'zip' })
     // A list error leaves the loaded part exportable.
-    const disabled = processing || selected.length === 0
+    const disabled = processing || syncing || selected.length === 0
 
     // "Load more" state
     const [hasMore, setHasMore] = useState(false)
@@ -594,8 +620,34 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     /** Counters and details accumulated across every batch of the current export */
     const exportStatsRef = useRef<ExportStats>(emptyStats(0))
     const [exportReport, setExportReport] = useState<ExportReport | null>(null)
+    /** Between a click on Export and the start of the export */
+    const startingRef = useRef(false)
+
+    const [savedIndex, setSavedIndex] = useState<SavedIndex | null>(null)
+    const [helperError, setHelperError] = useState('')
+    const [syncNote, setSyncNote] = useState('')
+    const syncControllerRef = useRef<AbortController | null>(null)
     /** Incremented on each new fetch; callbacks check this to discard stale results after remount */
     const fetchGenRef = useRef(0)
+
+    /** Reads what is in the helper's folder. Returns null and shows why when that fails. */
+    const refreshSavedIndex = useCallback(async (): Promise<SavedIndex | null> => {
+        try {
+            const index = await getSavedIndex()
+            setSavedIndex(index)
+            setHelperError('')
+            return index
+        }
+        catch (err) {
+            setSavedIndex(null)
+            setHelperError(formatExportError(err))
+            return null
+        }
+    }, [])
+
+    useEffect(() => {
+        if (toHelper) void refreshSavedIndex()
+    }, [toHelper, refreshSavedIndex])
 
     const onUpload = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
         const input = e.target as HTMLInputElement
@@ -642,7 +694,8 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                 request: async () => {
                     if (!conversation) {
                         conversation = await fetchConversation(id, signal)
-                        conversationCache.set(id, { updateTime: update_time, conversation })
+                        // A sync can go through thousands, too many to keep
+                        if (targetRef.current.kind !== 'helper') conversationCache.set(id, { updateTime: update_time, conversation })
                     }
                     if (exportType === JSON_ARCHIVE) {
                         const archive = await buildArchive(conversation, { settings, signal, cache: files, exportedAt: exportedAtRef.current, listEntry: item })
@@ -778,10 +831,11 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             completedAt: new Date().toISOString(),
         }
         setExportReport(report)
+        if (getSettings().destination === 'helper') void refreshSavedIndex()
         if (report.failed.length > 0 || report.partial.length > 0 || report.abortedReason) {
             console.warn('[Exporter] Export finished with issues:', report)
         }
-    }, [exportType])
+    }, [exportType, refreshSavedIndex])
 
     useEffect(() => {
         const off = requestQueue.on('done', async (results) => {
@@ -866,7 +920,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         exportedAtRef.current = new Date()
         imageFailuresRef.current.clear()
         exportStatsRef.current = emptyStats(items.length)
-        const chunks = chunkArray(items, batchSize)
+        const chunks = chunkArray(items, targetRef.current.kind === 'helper' ? HELPER_BATCH_SIZE : batchSize)
         pendingBatchesRef.current = chunks
         batchIndexRef.current = 0
         totalBatchesRef.current = chunks.length
@@ -906,8 +960,20 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
 
     const exportAll = useCallback(async (list: ApiConversationItem[]) => {
         const items = dedupeById(list)
-        if (processing || items.length === 0) return
-        targetRef.current = { kind: 'zip' }
+        if (processing || startingRef.current || items.length === 0) return
+        startingRef.current = true
+        try {
+            await assertCanSave()
+        }
+        catch (err) {
+            setSavedIndex(null)
+            setHelperError(formatExportError(err))
+            return
+        }
+        finally {
+            startingRef.current = false
+        }
+        targetRef.current = { kind: tracked ? 'helper' : 'zip' }
         if (toFolder) {
             // The picker needs the click, so it opens before anything is fetched
             let directory: FileSystemDirectoryHandle | null
@@ -924,7 +990,55 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         }
         if (exportSource === 'API') exportAllFromApi(items)
         else await exportAllFromLocal(items)
-    }, [processing, toFolder, exportSource, exportAllFromApi, exportAllFromLocal])
+    }, [processing, tracked, toFolder, exportSource, exportAllFromApi, exportAllFromLocal])
+
+    /** Lists every chat, compares the list with the folder and exports the difference */
+    const sync = useCallback(async () => {
+        if (processing || syncControllerRef.current) return
+        const controller = syncControllerRef.current = new AbortController()
+        const { signal } = controller
+        // It lists everything again, so a list that is still loading is not needed
+        listAbortRef.current?.abort()
+        listAbortRef.current = controller
+        fetchGenRef.current++
+        setLoading(false)
+        setLoadingMore(false)
+        setSyncing(true)
+        setSyncNote(t('Sync Listing', { n: 0 }))
+        setExportReport(null)
+        try {
+            const { main, hidden, projectError } = await listAllConversations({
+                signal,
+                onProgress: n => setSyncNote(t('Sync Listing', { n })),
+                onWait: n => setSyncNote(t('Sync Waiting', { n })),
+            })
+            const index = await refreshSavedIndex()
+            signal.throwIfAborted()
+            setError('')
+            setSelected([])
+            setApiConversations(main)
+            setHiddenConversations(hidden)
+            setHasMore(false)
+            setHasMoreHidden(false)
+            listCache = { limit: exportAllLimit, items: main, hasMore: false }
+            setSyncNote(projectError ? t('Sync Projects Failed', { error: formatExportError(projectError) }) : '')
+            if (!index) return
+            const all = dedupeById([...main, ...hidden])
+            const items = needsSync(all, index)
+            if (items.length > 0) await exportAll(items)
+            else if (!projectError) setSyncNote(t('Sync Nothing', { n: all.length }))
+        }
+        catch (err) {
+            if (signal.reason === CLOSED) return
+            setSyncNote(signal.aborted ? '' : t('Sync Failed', { error: formatExportError(err) }))
+            // Cancelled or failed: the list that was on screen before may be half loaded
+            setListRevision(revision => revision + 1)
+        }
+        finally {
+            syncControllerRef.current = null
+            setSyncing(false)
+        }
+    }, [processing, exportAllLimit, exportAll, refreshSavedIndex])
 
     /** What the last export did not get completely, for another try */
     const retryItems = useMemo(() => {
@@ -967,7 +1081,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         return () => {
             exportingRef.current = false
             genRef.current++
-            listAbortRef.current?.abort()
+            listAbortRef.current?.abort(CLOSED)
             fetchControllerRef.current.abort()
             requestQueue.clear()
             archiveQueue.clear()
@@ -1184,7 +1298,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                         </button>
                     )}
                     {exportSource === 'API' && (
-                        <button className="ce-icon-button" aria-label={t('Export from official export file')} disabled={processing} onClick={() => fileInputRef.current?.click()}>
+                        <button className="ce-icon-button" aria-label={t('Export from official export file')} disabled={processing || syncing} onClick={() => fileInputRef.current?.click()}>
                             <IconUpload className="ce-icon" />
                         </button>
                     )}
@@ -1203,21 +1317,40 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     projects={projects}
                     selected={selectedProjectId}
                     setSelected={setSelectedProjectId}
-                    disabled={processing}
+                    disabled={processing || syncing}
                     loading={projectsLoading}
                 />
+            )}
+            {toHelper && (
+                <div className="ce-sync">
+                    <span className={`ce-sync-text${helperError ? ' ce-sync-error' : ''}`} role={helperError ? 'alert' : 'status'}>
+                        {helperError || syncNote || (savedIndex && (tracked
+                            ? t('Sync Summary', { folder: savedIndex.folder, ...countSavedStates(conversations, savedIndex) })
+                            : savedIndex.folder)) || t('Helper Checking')}
+                    </span>
+                    {helperError && !syncing && (
+                        <button className="ce-button ce-button-neutral" disabled={processing} onClick={refreshSavedIndex}>{t('Try Again')}</button>
+                    )}
+                    {syncing && !processing && (
+                        <button className="ce-button ce-button-red" onClick={() => syncControllerRef.current?.abort()}>{t('Cancel')}</button>
+                    )}
+                    {savedIndex && tracked && !syncing && exportSource === 'API' && selectedProjectId === null && (
+                        <button className="ce-button ce-button-green" disabled={processing} title={t('Sync Description')} onClick={sync}>{t('Sync')}</button>
+                    )}
+                </div>
             )}
             <ConversationSelect
                 conversations={conversations}
                 selected={selected}
                 setSelected={setSelected}
-                disabled={processing}
+                disabled={processing || syncing}
                 loading={loading}
                 error={error}
                 exportType={exportType}
+                savedIndex={tracked ? savedIndex : null}
             />
 
-            {exportSource === 'API' && !loading && !processing && (hasMore || hasMoreHidden) && (
+            {exportSource === 'API' && !loading && !processing && !syncing && (hasMore || hasMoreHidden) && (
                 <div className="ce-load-more">
                     <button
                         className="ce-button ce-button-neutral"
@@ -1235,7 +1368,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             <div className="ce-action-bar">
                 <select
                     className="ce-select"
-                    disabled={processing}
+                    disabled={processing || syncing}
                     value={exportType}
                     onChange={e => setExportType(e.currentTarget.value)}
                 >
@@ -1279,7 +1412,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     </span>
                 </div>
             )}
-            {totalBatches > 1 && !processing && !toFolder && (
+            {totalBatches > 1 && !processing && !toFolder && !tracked && (
                 <p className="ce-batch-note">
                     {t('Batch Note', { n: totalBatches, size: batchSize })}
                 </p>
@@ -1293,7 +1426,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                                 : progress.note || progress.currentName}
                         </span>
                         <span className="ce-progress-count">
-                            {progress.totalBatches > 1
+                            {progress.totalBatches > 1 && targetRef.current.kind !== 'helper'
                                 ? `${t('Batch progress', { current: progress.batchIndex + 1, total: progress.totalBatches })} \u00B7 ${progress.completed}/${progress.total}`
                                 : `${progress.completed}/${progress.total}`}
                         </span>

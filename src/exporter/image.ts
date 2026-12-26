@@ -6,7 +6,8 @@ import { getChatIdFromUrl } from '../page'
 import { getSettings } from '../settings/store'
 import { readBytes } from '../utils/bytes'
 import { getBase64FromImg } from '../utils/dom'
-import { downloadFile, getFileNameWithFormat } from '../utils/download'
+import { getFileNameWithFormat } from '../utils/download'
+import { saveFile } from '../utils/save'
 import { Effect } from '../utils/effect'
 import { dropRemoteFontFaces } from '../utils/fontFaces'
 import { encodePng } from '../utils/png'
@@ -839,8 +840,7 @@ export async function exportToPng(): Promise<ExportOutcome> {
     const values = { title: getCurrentTitle(chatId), chatId, exportedAt }
     const fileName = getFileNameWithFormat(filenameFormat, 'png', values)
     if (pngs.length === 1) {
-        downloadFile(fileName, 'image/png', pngs[0])
-        return { fileName, warnings }
+        return { fileName: await saveFile(fileName, 'image/png', pngs[0]), warnings }
     }
 
     const zip = new JSZip()
@@ -853,9 +853,7 @@ export async function exportToPng(): Promise<ExportOutcome> {
     // A DOS-made zip makes macOS `unzip` garble non-ASCII file names
     const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE', platform: 'UNIX' })
     const zipName = getFileNameWithFormat(filenameFormat, 'zip', values)
-    downloadFile(zipName, 'application/zip', blob)
-
-    return { fileName: zipName, warnings }
+    return { fileName: await saveFile(zipName, 'application/zip', blob), warnings }
 }
 
 async function renderPng(screenshotEl: HTMLElement, effect: Effect, backgroundColor: string): Promise<Blob | null> {

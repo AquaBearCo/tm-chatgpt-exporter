@@ -39,6 +39,8 @@ export default defineConfig({
                     'https://chat.openai.com/auth/*',
                     'https://chat.openai.com/backend-api/*',
                 ],
+                // The folder helper in helper/, on this computer
+                'connect': ['127.0.0.1'],
                 'noframes': true,
                 // Our own repository, never the original's. A push to master with a
                 // higher version is an update for every installed copy.

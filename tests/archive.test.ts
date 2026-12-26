@@ -24,7 +24,7 @@ vi.mock('../src/page', () => ({
 vi.mock('../src/temporaryChat', () => ({ checkIfTemporaryChatIsExportable: () => true }))
 vi.mock('../src/settings/store', async () => {
     const { DEFAULT_SETTINGS } = await import('../src/settings/schema')
-    return { getSettings: () => ({ ...DEFAULT_SETTINGS, ...settings }) }
+    return { getSettings: () => ({ ...DEFAULT_SETTINGS, destination: 'browser', ...settings }) }
 })
 vi.mock('../src/utils/utils', async importOriginal => ({
     ...await importOriginal<typeof import('../src/utils/utils')>(),
@@ -115,7 +115,7 @@ describe('archive of one conversation', () => {
     it('describes the conversation without making anything up', async () => {
         const { _archive: info } = (await exportOne(rich())).json as { _archive: ArchiveInfo }
         expect(info).toMatchObject({ schema: 'chatgpt-exporter-local/conversation', schema_version: '1.0.0', status: 'complete', issues: [], list_entry: null })
-        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version: '3.0.0', upstream_version: '2.44.0' })
+        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version: '3.1.0', upstream_version: '2.44.0' })
         expect(info.conversation).toEqual({
             id: RICH_ID,
             title: 'Hermes Configuration',

@@ -28,6 +28,9 @@ Install or update in Tampermonkey
 3. Press Import.
 4. Reload ChatGPT. The Export button is at the bottom left.
 
+Exports go to ~/.chatgpt-export-ab and need the folder helper from the repository
+(helper/install.sh). Without it, choose browser downloads in the settings.
+
 Settings shows the name and version at the bottom.
 Importing a later package keeps your settings and export history.
 

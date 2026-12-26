@@ -8,6 +8,7 @@ import { t } from '../messages'
 import { isDotPage } from '../page'
 import { updateSettings } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
+import { assertCanSave } from '../utils/save'
 import type { ExportControl as Control, ExportOutcome } from '../exporter/current'
 import type { PrimaryFormat } from '../settings/schema'
 import type { Placement } from './placement'
@@ -60,6 +61,8 @@ function useExport() {
         const { signal } = controller.current = new AbortController()
         setStatus({ kind: 'busy', text: t('Status Loading') })
         try {
+            // Copied text is not saved anywhere
+            if (action !== exportToText) await assertCanSave()
             const { fileName, warnings } = await action({
                 signal,
                 onStatus: (text) => { if (!signal.aborted) setStatus({ kind: 'busy', text }) },
