@@ -31,6 +31,12 @@ export interface Settings {
     listLimit: number
     /** Conversations that are fetched and then saved together */
     batchSize: number
+    /** Maximum eligible/selected chats per export; 0 means All. */
+    maxChats: number
+    /** Base pause after saving a batch, before starting the next. */
+    batchWaitSeconds: number
+    /** Uniform additive pause from 0 to this many seconds; 0 disables jitter. */
+    batchJitterSeconds: number
     /** `YYYY-MM-DD`: the bulk list and the sync go back to this day. Empty for no limit. */
     syncSince: string
     saveToFolder: boolean
@@ -69,6 +75,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
     generatedFiles: true,
     listLimit: 200,
     batchSize: 20,
+    maxChats: 0,
+    batchWaitSeconds: 0.4,
+    batchJitterSeconds: 0,
     syncSince: '',
     saveToFolder: false,
     controlVisible: true,
@@ -90,6 +99,8 @@ const isOneOf = <T extends string>(...allowed: T[]): Validator<T> => value =>
     allowed.includes(value as T) ? value as T : undefined
 const isInteger = ({ min, max }: { min: number, max: number }): Validator<number> => value =>
     Number.isInteger(value) && value as number >= min && value as number <= max ? value as number : undefined
+const isSeconds: Validator<number> = value =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 3600 ? value : undefined
 const isDay: Validator<string> = value =>
     value === '' || (typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(value))) ? value : undefined
 const isMetaList: Validator<ExportMeta[]> = (value) => {
@@ -116,6 +127,9 @@ const VALIDATORS: { [K in keyof Settings]: Validator<Settings[K]> } = {
     generatedFiles: isBoolean,
     listLimit: isInteger(LIST_LIMIT),
     batchSize: isInteger(BATCH_SIZE),
+    maxChats: value => [0, 20, 50, 100].includes(value as number) ? value as number : undefined,
+    batchWaitSeconds: isSeconds,
+    batchJitterSeconds: isSeconds,
     syncSince: isDay,
     saveToFolder: isBoolean,
     controlVisible: isBoolean,

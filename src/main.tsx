@@ -38,7 +38,7 @@ function main() {
         styleEl.id = 'sentinel-css'
         document.head.append(styleEl)
 
-        const handle: ExportControlHandle = { openSettings: () => {} }
+        const handle: ExportControlHandle = { openSettings: () => {}, openExport: () => {} }
         keepMounted(host, applyTimeFormat)
         render(<ExportControl handle={handle} />, host)
         subscribeSettings(applyTimeFormat)
@@ -53,6 +53,7 @@ function main() {
 // 30 - Tampermonkey menu, the way back to a hidden control
 function registerMenuCommands(handle: ExportControlHandle) {
     if (typeof GM_registerMenuCommand !== 'function') return
+    GM_registerMenuCommand('Open exporter', () => handle.openExport())
     GM_registerMenuCommand('Exporter settings', () => handle.openSettings())
     GM_registerMenuCommand('Show or hide the export control', () => {
         updateSettings({ controlVisible: !getSettings().controlVisible })

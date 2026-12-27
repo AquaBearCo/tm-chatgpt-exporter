@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { exportToHtml } from '../exporter/html'
 import { exportToPng } from '../exporter/image'
 import { exportToJson, exportToOfficialJson, exportToOoba, exportToTavern } from '../exporter/json'
@@ -6,16 +6,14 @@ import { exportToMarkdown } from '../exporter/markdown'
 import { exportToText } from '../exporter/text'
 import { t } from '../messages'
 import { isDotPage } from '../page'
-import { updateSettings } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
 import { assertCanSave } from '../utils/save'
 import type { ExportControl as Control, ExportOutcome } from '../exporter/current'
 import type { PrimaryFormat } from '../settings/schema'
-import type { Placement } from './placement'
 import { ExportDialog } from './ExportDialog'
 import { FileCode, IconArrowRightFromBracket, IconCamera, IconCopy, IconCross, IconJSON, IconLoading, IconMarkdown, IconSetting, IconZip } from './Icons'
-import { getHost } from './host'
-import { findPlacement } from './placement'
+import { Dialog } from './Dialog'
+import { SidebarEntry } from './SidebarEntry'
 import { SettingDialog } from './SettingDialog'
 
 import './theme.css'
@@ -114,54 +112,25 @@ function StatusBox({ status, onCancel, onDismiss }: { status: Status, onCancel: 
     )
 }
 
-// 30 - Placement
-function usePlacement(position: 'bottom-left' | 'bottom-right', visible: boolean) {
-    const triggerRef = useRef<HTMLDivElement>(null)
-    const [placement, setPlacement] = useState<Placement | null>(null)
-
-    useLayoutEffect(() => {
-        if (!visible) return
-        let current: Placement | null = null
-        const update = () => {
-            const host = getHost()
-            const trigger = triggerRef.current
-            if (!host || !trigger || document.hidden) return
-            // The space the collapsed button needs. An open panel is a choice of the user.
-            const next = findPlacement(host, { width: Math.min(trigger.offsetWidth, 110), height: Math.min(trigger.offsetHeight, 36) }, position, current)
-            if (next.side === current?.side && next.bottom === current.bottom) return
-            current = next
-            setPlacement(next)
-        }
-        update()
-        // ChatGPT opens its sidebar and changes pages without an event we could wait for
-        const timer = setInterval(update, 1000)
-        window.addEventListener('resize', update)
-        return () => {
-            clearInterval(timer)
-            window.removeEventListener('resize', update)
-        }
-    }, [position, visible])
-
-    const { side, bottom } = placement ?? { side: 12, bottom: 12 }
-    const style = position === 'bottom-left' ? { left: side, bottom } : { right: side, bottom }
-    return { triggerRef, style }
-}
-
 // 40 - The control
 export interface ExportControlHandle {
     openSettings: () => void
+    openExport: () => void
 }
 
 export function ExportControl({ handle }: { handle?: ExportControlHandle }) {
-    const { controlVisible, controlExpanded, controlPosition, primaryFormat } = useSettings()
+    const { controlVisible, controlPosition, primaryFormat } = useSettings()
+    const [panelOpen, setPanelOpen] = useState(false)
     const [moreOpen, setMoreOpen] = useState(false)
     const [bulkOpen, setBulkOpen] = useState(false)
     const [settingsOpen, setSettingsOpen] = useState(false)
     const { status, run, cancel, dismiss } = useExport()
-    const { triggerRef, style } = usePlacement(controlPosition, controlVisible)
 
     useEffect(() => {
-        if (handle) handle.openSettings = () => setSettingsOpen(true)
+        if (handle) {
+            handle.openSettings = () => setSettingsOpen(true)
+            handle.openExport = () => setPanelOpen(true)
+        }
     }, [handle])
 
     const primary = PRIMARY[primaryFormat]
@@ -169,78 +138,68 @@ export function ExportControl({ handle }: { handle?: ExportControlHandle }) {
 
     return (
         <>
-            {(controlVisible || status) && (
-                <div className={`ce-control ce-control-${controlPosition}`} style={style}>
-                    {status && <StatusBox status={status} onCancel={cancel} onDismiss={dismiss} />}
-                    {controlVisible && (
-                        <div ref={triggerRef} className="ce-control-box" data-state={controlExpanded ? 'expanded' : 'collapsed'}>
-                            {!controlExpanded && (
-                                <button
-                                    type="button"
-                                    className="ce-control-toggle"
-                                    aria-expanded="false"
-                                    aria-label={t('Expand')}
-                                    title={t('Expand')}
-                                    onClick={() => updateSettings({ controlExpanded: true })}
-                                >
-                                    {busy ? <IconLoading className="ce-icon" /> : <IconArrowRightFromBracket />}
-                                    <span>{t('Export')}</span>
-                                </button>
-                            )}
-                            {controlExpanded && (
-                                <div className="ce-panel" role="group" aria-label={t('Export')}>
-                                    <div className="ce-panel-header">
-                                        <span>ChatGPT Exporter</span>
-                                        <button
-                                            type="button"
-                                            className="ce-icon-button"
-                                            aria-expanded="true"
-                                            aria-label={t('Collapse')}
-                                            title={t('Collapse')}
-                                            onClick={() => updateSettings({ controlExpanded: false })}
-                                        >
-                                            ▾
-                                        </button>
-                                    </div>
-                                    <button type="button" className="ce-panel-item ce-panel-primary" disabled={busy} onClick={() => run(primary.action)}>
-                                        <IconArrowRightFromBracket />
-                                        {t('Export As', { format: primary.label })}
-                                    </button>
-                                    <button type="button" className="ce-panel-item" onClick={() => setBulkOpen(true)}>
-                                        <IconZip />
-                                        {t('Bulk Export')}
-                                    </button>
-                                    <button type="button" className="ce-panel-item" aria-label={t('More Formats')} aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}>
-                                        <FileCode />
-                                        {t('More Formats')}
-                                        <span className="ce-panel-caret" aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
-                                    </button>
-                                    {moreOpen && (
-                                        <div className="ce-panel-more">
-                                            {MORE_FORMATS.map(({ label, icon: Icon, action, needsPage }) => (
-                                                <button
-                                                    type="button"
-                                                    key={label}
-                                                    className="ce-panel-item"
-                                                    disabled={busy || (needsPage && isDotPage())}
-                                                    onClick={() => run(action)}
-                                                >
-                                                    <Icon />
-                                                    {label}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    )}
-                                    <button type="button" className="ce-panel-item" onClick={() => setSettingsOpen(true)}>
-                                        <IconSetting />
-                                        {t('Settings')}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    )}
+            {controlVisible && <SidebarEntry onOpen={() => setPanelOpen(true)} />}
+            {status && !panelOpen && (
+                <div className={`ce-control ce-control-${controlPosition}`} style={{ bottom: 12, [controlPosition === 'bottom-left' ? 'left' : 'right']: 12 }}>
+                    <StatusBox status={status} onCancel={cancel} onDismiss={dismiss} />
                 </div>
             )}
+            <Dialog open={panelOpen} onOpenChange={setPanelOpen} title={t('Export')} className="ce-export-menu">
+                {status && <StatusBox status={status} onCancel={cancel} onDismiss={dismiss} />}
+                <div className="ce-panel" role="group" aria-label={t('Export')}>
+                    <div className="ce-panel-header">
+                        <span>ChatGPT Exporter</span>
+                        <button type="button" className="ce-icon-button" aria-label={t('Close')} onClick={() => setPanelOpen(false)}><IconCross /></button>
+                    </div>
+                    <button type="button" className="ce-panel-item ce-panel-primary" disabled={busy} onClick={() => run(primary.action)}>
+                        <IconArrowRightFromBracket />
+                        {t('Export As', { format: primary.label })}
+                    </button>
+                    <button
+                        type="button"
+                        className="ce-panel-item"
+                        onClick={() => {
+                            setPanelOpen(false)
+                            setBulkOpen(true)
+                        }}
+                    >
+                        <IconZip />
+                        {t('Bulk Export')}
+                    </button>
+                    <button type="button" className="ce-panel-item" aria-label={t('More Formats')} aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}>
+                        <FileCode />
+                        {t('More Formats')}
+                        <span className="ce-panel-caret" aria-hidden="true">{moreOpen ? '▴' : '▾'}</span>
+                    </button>
+                    {moreOpen && (
+                        <div className="ce-panel-more">
+                            {MORE_FORMATS.map(({ label, icon: Icon, action, needsPage }) => (
+                                <button
+                                    type="button"
+                                    key={label}
+                                    className="ce-panel-item"
+                                    disabled={busy || (needsPage && isDotPage())}
+                                    onClick={() => run(action)}
+                                >
+                                    <Icon />
+                                    {label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                    <button
+                        type="button"
+                        className="ce-panel-item"
+                        onClick={() => {
+                            setPanelOpen(false)
+                            setSettingsOpen(true)
+                        }}
+                    >
+                        <IconSetting />
+                        {t('Settings')}
+                    </button>
+                </div>
+            </Dialog>
             <SettingDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
             <ExportDialog open={bulkOpen} onOpenChange={setBulkOpen} />
         </>

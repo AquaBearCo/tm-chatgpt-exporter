@@ -411,6 +411,37 @@
     color: var(--ce-text-tertiary);
 }
 
+/* 10 - Run limits and batch pacing are separate from list loading */
+.ce-bulk-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    margin: 10px 0;
+    padding: 10px;
+    border: 1px solid var(--ce-control-border);
+    border-radius: 4px;
+    font-size: 0.8rem;
+}
+
+.ce-bulk-controls label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.ce-bulk-controls input,
+.ce-bulk-controls select {
+    width: 100%;
+    min-width: 0;
+}
+
+.ce-bulk-controls p {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--ce-text-secondary);
+}
+
 .ce-since {
     display: flex;
     align-items: center;

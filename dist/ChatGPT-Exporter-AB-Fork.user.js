@@ -10055,6 +10055,16 @@
 		"Export All Limit Description": "How many conversations the bulk export loads into its list before you ask for more. It never shortens a conversation.",
 		"Search": "Search",
 		"No results": "No results",
+		"Bulk Run Controls": "Run limit and batch pacing",
+		"Max chats per run": "Max chats per run",
+		"Chats per batch": "Chats per batch",
+		"Wait between batches (seconds)": "Wait between batches (seconds)",
+		"Additive jitter (seconds, 0 off)": "Additive jitter (seconds, 0 off)",
+		"Bulk Run Counts": "Selected: {{selected}} · Eligible loaded: {{eligible}} · Selection run: {{run}}",
+		"Bulk Archive Output": "One JSON per chat; ZIP when it has attachments.",
+		"Folder Record Count": "Folder record: {{n}}",
+		"Bulk Pacing Hint": "Sync applies the run limit after date and saved-file checks. Export applies it to your selection. Pauses start after saving each batch, never after the last; jitter only adds time. Server retry waits are unchanged.",
+		"Batch Waiting": "Waiting {{n}} s between batches",
 		"Batch progress": "Batch {{current}}/{{total}}",
 		"All conversations": "All conversations",
 		"Load more conversations": "Load {{n}} more",
@@ -10271,6 +10281,9 @@
 		generatedFiles: true,
 		listLimit: 200,
 		batchSize: 20,
+		maxChats: 0,
+		batchWaitSeconds: .4,
+		batchJitterSeconds: 0,
 		syncSince: "",
 		saveToFolder: false,
 		controlVisible: true,
@@ -10291,6 +10304,7 @@
 	var isText = (maxLength) => (value) => typeof value === "string" && value.length <= maxLength ? value : void 0;
 	var isOneOf = (...allowed) => (value) => allowed.includes(value) ? value : void 0;
 	var isInteger = ({ min, max }) => (value) => Number.isInteger(value) && value >= min && value <= max ? value : void 0;
+	var isSeconds = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 3600 ? value : void 0;
 	var isDay = (value) => value === "" || typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) && !Number.isNaN(Date.parse(value)) ? value : void 0;
 	var isMetaList = (value) => {
 		if (!Array.isArray(value) || value.length > 100) return void 0;
@@ -10317,6 +10331,14 @@
 		generatedFiles: isBoolean,
 		listLimit: isInteger(LIST_LIMIT),
 		batchSize: isInteger(BATCH_SIZE),
+		maxChats: (value) => [
+			0,
+			20,
+			50,
+			100
+		].includes(value) ? value : void 0,
+		batchWaitSeconds: isSeconds,
+		batchJitterSeconds: isSeconds,
 		syncSince: isDay,
 		saveToFolder: isBoolean,
 		controlVisible: isBoolean,
@@ -11134,13 +11156,14 @@
 		}
 		throw unavailable("unknown");
 	}
-	async function save(name, type, content, signal) {
-		if (getSettings().destination === "folder") {
+	async function save(name, type, content, signal, requireFolder = false) {
+		if (requireFolder || getSettings().destination === "folder") {
 			const path = await saveToFolder(name, content instanceof Blob ? content : new Blob([content], { type }), signal);
 			if (path) return {
 				path,
 				inFolder: true
 			};
+			if (requireFolder) throw new FolderError("Tampermonkey did not allow this archive type in the export folder.", true);
 		}
 		downloadFile(name, type, content);
 		return {
@@ -14340,37 +14363,6 @@
 			compressionOptions: { level: 6 }
 		});
 	}
-	function createFolderExportSession() {
-		return {
-			usedFileNames: new Set(),
-			writtenConversationIds: new Set(),
-			writtenAssets: new Set(),
-			writtenFiles: new Set()
-		};
-	}
-	function getDirectoryPicker() {
-		const page = _unsafeWindow;
-		return typeof page?.showDirectoryPicker === "function" ? page.showDirectoryPicker.bind(_unsafeWindow) : void 0;
-	}
-	function canSaveToFolder() {
-		return getDirectoryPicker() !== void 0;
-	}
-	async function pickExportFolder() {
-		const picker = getDirectoryPicker();
-		if (!picker) return null;
-		try {
-			return await picker({
-				id: "chatgpt-exporter",
-				mode: "readwrite"
-			});
-		} catch (error) {
-			if (error instanceof DOMException && error.name === "AbortError") return null;
-			throw error;
-		}
-	}
-	function withChatId(fileNameFormat) {
-		return fileNameFormat.includes("{chat_id}") ? fileNameFormat : `${fileNameFormat}-{chat_id}`;
-	}
 	var FATAL_ERRORS = new Set([
 		"NotAllowedError",
 		"SecurityError",
@@ -14386,9 +14378,6 @@
 	}
 	function isRejectedName(error) {
 		return error instanceof TypeError || error instanceof Error && error.name === "NotFoundError";
-	}
-	function base64ToBlob(base64) {
-		return new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))]);
 	}
 	async function writeFileToFolder(root, path, data, fallbackName) {
 		const dirs = path.split("/");
@@ -14412,87 +14401,6 @@
 			await writable.abort().catch(() => {});
 			throw error;
 		}
-	}
-	async function runBatchExport({ conversations, extWithDot, kind, projectName, partInfo, exportedAt, signal, target = { kind: "zip" }, buildConversation }) {
-		const succeeded = [];
-		const failed = [];
-		const skippedFiles = [];
-		const partialIds = [];
-		let abortedByFatalError;
-		const isFolder = target.kind === "folder";
-		const session = isFolder ? target.session ?? createFolderExportSession() : null;
-		const usedNames = session ? session.usedFileNames : new Set();
-		const writtenIds = session ? session.writtenConversationIds : new Set();
-		const writtenAssets = session ? session.writtenAssets : new Set();
-		const writtenFiles = session ? session.writtenFiles : new Set();
-		const zip = isFolder ? null : new import_jszip_min.default();
-		const zipAssets = new Map();
-		const zipFiles = new Map();
-		for (const conversation of conversations) {
-			if (signal?.aborted) break;
-			if (conversation.id && writtenIds.has(conversation.id)) continue;
-			try {
-				const { fileName, content, assets, files, skippedFiles: skipped } = await buildConversation(conversation);
-				const uniqueFileName = ensureUniqueFileName(fileName, usedNames, extWithDot);
-				if (isFolder) {
-					if (assets && assets.size > 0) for (const [assetName, base64] of assets.entries()) {
-						if (writtenAssets.has(assetName)) continue;
-						await writeFileToFolder(target.directory, `assets/${assetName}`, base64ToBlob(base64));
-						writtenAssets.add(assetName);
-					}
-					for (const [path, blob] of files ?? []) {
-						if (writtenFiles.has(path)) continue;
-						await writeFileToFolder(target.directory, path, blob);
-						writtenFiles.add(path);
-					}
-					const fallbackName = conversation.id ? `${conversation.id}${extWithDot}` : void 0;
-					await writeFileToFolder(target.directory, uniqueFileName, content, fallbackName);
-				} else {
-					zip.file(uniqueFileName, content);
-					if (assets && assets.size > 0) assets.forEach((base64, assetName) => {
-						zipAssets.set(assetName, base64);
-					});
-					files?.forEach((blob, path) => zipFiles.set(path, blob));
-				}
-				if (conversation.id) writtenIds.add(conversation.id);
-				succeeded.push(conversation);
-				if (skipped?.length) {
-					skippedFiles.push(...skipped);
-					partialIds.push(conversation.id);
-				}
-			} catch (error) {
-				if (signal?.aborted) break;
-				const reason = formatExportError(error);
-				console.error(`[Exporter] Failed to export conversation "${conversation.title || "Untitled"}" (${conversation.id}):`, error);
-				failed.push({
-					id: conversation.id || "",
-					title: conversation.title || "Untitled",
-					reason
-				});
-				if (isFolder && isFatalFileSystemError(error)) {
-					abortedByFatalError = reason;
-					break;
-				}
-			}
-		}
-		if (!isFolder && succeeded.length > 0) {
-			addImageFilesToZip(zip, zipAssets);
-			addConversationFilesToZip(zip, zipFiles);
-			await saveFile(buildBulkFileName({
-				kind,
-				ext: "zip",
-				projectName,
-				partInfo,
-				exportedAt
-			}), "application/zip", await generateZip(zip));
-		}
-		return {
-			succeeded,
-			failed,
-			abortedByFatalError,
-			skippedFiles,
-			partialIds
-		};
 	}
 	function standardizeLineBreaks(text) {
 		return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -14602,31 +14510,6 @@
 			fileName: await saveFile(fileName, "text/html", standardizeLineBreaks(html), control.signal),
 			warnings: [...warnings, ...fileWarnings(skippedFiles)]
 		};
-	}
-	async function exportAllToHtml(context) {
-		const userAvatar = await getUserAvatar();
-		const { thinking: enableThinking } = getSettings();
-		return runBatchExport({
-			...context,
-			extWithDot: ".html",
-			kind: "html",
-			buildConversation: (rawConversation) => {
-				const conversation = processConversation(rawConversation, {
-					enableThinking,
-					canvasLabels: t$1
-				});
-				return {
-					fileName: getFileNameWithFormat(context.format, "html", {
-						title: rawConversation.title,
-						chatId: conversation.id,
-						createTime: conversation.createTime,
-						updateTime: conversation.updateTime,
-						exportedAt: context.exportedAt
-					}),
-					content: conversationToHtml(conversation, userAvatar, context.metaList, context.exportedAt)
-				};
-			}
-		});
 	}
 	function conversationToHtml(conversation, avatar, metaList, exportedAt = new Date()) {
 		const { id, title, conversationNodes } = conversation;
@@ -21909,16 +21792,16 @@ ${p}
 		ScriptStorage.set(KEY_FOLDER_RECORD, record);
 		return record;
 	}
-	async function saveArchive(archive, nameFor, { signal, onPacking } = {}) {
+	async function saveArchive(archive, nameFor, { signal, onPacking, requireFolder = false } = {}) {
 		let saved;
-		if (archive.files.size === 0) saved = await save(nameFor("json"), "application/json", serializeConversation(archive), signal);
+		if (archive.files.size === 0) saved = await save(nameFor("json"), "application/json", serializeConversation(archive), signal, requireFolder);
 		else {
 			onPacking?.();
 			const zip = new import_jszip_min.default();
 			for (const [path, bytes] of await packArchive(archive)) addToZip(zip, path, bytes);
 			const blob = await generateZip(zip);
 			signal?.throwIfAborted();
-			saved = await save(nameFor("zip"), "application/zip", blob, signal);
+			saved = await save(nameFor("zip"), "application/zip", blob, signal, requireFolder);
 		}
 		if (saved.inFolder) addToSavedRecord(entriesOf(archive.info));
 		return saved.path;
@@ -21959,42 +21842,9 @@ ${p}
 		const { chatId, conversation, exportedAt, warnings } = await loadCurrentConversation(control);
 		return saveText(`${getSettings().filenameFormat}.openai`, "json", JSON.stringify([conversation]), conversation, chatId, exportedAt, warnings);
 	}
-	async function exportAllToOfficialJson({ conversations, projectName, partInfo, exportedAt }) {
-		await saveFile(buildBulkFileName({
-			kind: "openai-json",
-			ext: "json",
-			projectName,
-			partInfo,
-			exportedAt
-		}), "application/json", JSON.stringify(conversations));
-		return {
-			succeeded: conversations,
-			failed: []
-		};
-	}
 	async function exportToTavern(control = {}) {
 		const { chatId, conversation, exportedAt, warnings } = await loadCurrentConversation(control);
 		return saveText(`${getSettings().filenameFormat}.tavern`, "jsonl", convertToTavern(processConversation(conversation)), conversation, chatId, exportedAt, warnings);
-	}
-	async function exportAllToTavern(context) {
-		return runBatchExport({
-			...context,
-			extWithDot: ".tavern.jsonl",
-			kind: "tavern",
-			buildConversation: (rawConversation) => {
-				const conversation = processConversation(rawConversation);
-				return {
-					fileName: getFileNameWithFormat(`${context.format}.tavern`, "jsonl", {
-						title: rawConversation.title,
-						chatId: conversation.id,
-						createTime: conversation.createTime,
-						updateTime: conversation.updateTime,
-						exportedAt: context.exportedAt
-					}),
-					content: convertToTavern(conversation)
-				};
-			}
-		});
 	}
 	async function exportToOoba(control = {}) {
 		const { chatId, conversation, exportedAt, warnings } = await loadCurrentConversation(control);
@@ -22051,37 +21901,6 @@ ${p}
 			fileName,
 			warnings: [...warnings, ...fileWarnings(skippedFiles)]
 		};
-	}
-	async function exportAllToMarkdown(context) {
-		const settings = getSettings();
-		const { imageMode } = settings;
-		return runBatchExport({
-			...context,
-			extWithDot: ".md",
-			kind: "markdown",
-			buildConversation: async (rawConversation) => {
-				const assets = new Map();
-				const files = new Map();
-				const skippedFiles = [];
-				const conversation = processConversation(await saveConversationFiles(imageMode === "files" ? await extractImageFiles(rawConversation, assets) : rawConversation, files, skippedFiles, settings, context.signal), {
-					enableThinking: settings.thinking,
-					canvasLabels: t$1
-				});
-				return {
-					fileName: getFileNameWithFormat(context.format, "md", {
-						title: rawConversation.title,
-						chatId: conversation.id,
-						createTime: conversation.createTime,
-						updateTime: conversation.updateTime,
-						exportedAt: context.exportedAt
-					}),
-					content: conversationToMarkdown(conversation, context.metaList, imageMode, context.exportedAt),
-					assets,
-					files,
-					skippedFiles
-				};
-			}
-		});
 	}
 	function conversationToMarkdown(conversation, metaList, imageMode, exportedAt) {
 		const { id, title, conversationNodes } = conversation;
@@ -22554,7 +22373,10 @@ ${p}
 					updateTime: conversation.update_time,
 					exportedAt
 				};
-				if (target.kind === "files") await saveArchive(archive, (ext) => getFileNameWithFormat(format, ext, values));
+				if (target.kind === "files") await saveArchive(archive, (ext) => getFileNameWithFormat(format, ext, values), {
+					signal,
+					requireFolder: true
+				});
 				else {
 					let folder = ensureUniqueFileName(getFileNameWithFormat(format, "dir", {
 						...values,
@@ -22944,6 +22766,26 @@ ${p}
 			hidden,
 			projectError
 		};
+	}
+	function batchPauseMs(baseSeconds, jitterSeconds) {
+		return baseSeconds * 1e3 + (jitterSeconds > 0 ? Math.random() * jitterSeconds * 1e3 : 0);
+	}
+	function waitBetweenBatches(ms, signal) {
+		if (signal.aborted) return Promise.resolve(false);
+		if (ms <= 0) return Promise.resolve(true);
+		return new Promise((resolve) => {
+			let timer;
+			const onAbort = () => {
+				clearTimeout(timer);
+				signal.removeEventListener("abort", onAbort);
+				resolve(false);
+			};
+			timer = setTimeout(() => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(true);
+			}, ms);
+			signal.addEventListener("abort", onAbort, { once: true });
+		});
 	}
 	var _ = 0;
 	function o(o, e, n, t, f, l) {
@@ -23354,7 +23196,6 @@ ${p}
 		});
 	}
 	var exportingRef = { current: false };
-	var conversationCache = new Map();
 	var listCache = null;
 	function dropFromListCache(ids) {
 		if (listCache) listCache = {
@@ -23725,48 +23566,6 @@ ${p}
 	var JSON_ARCHIVE = "JSON (ZIP)";
 	var FIRST_DAY = "2022-11-30";
 	var CLOSED = new Error("The dialog was closed");
-	var BULK_FORMATS = [
-		{
-			key: JSON_ARCHIVE,
-			label: "JSON archive (ZIP)",
-			export: exportAllToArchive,
-			folder: true,
-			images: false
-		},
-		{
-			key: "Markdown",
-			label: "Markdown",
-			export: exportAllToMarkdown,
-			folder: true,
-			images: true
-		},
-		{
-			key: "HTML",
-			label: "HTML",
-			export: exportAllToHtml,
-			folder: true,
-			images: true
-		},
-		{
-			key: "JSON",
-			label: "OpenAI official JSON",
-			export: exportAllToOfficialJson,
-			folder: false,
-			images: false
-		},
-		{
-			key: "TavernAI JSONL (ZIP)",
-			label: "TavernAI JSONL (ZIP)",
-			export: exportAllToTavern,
-			folder: true,
-			images: false
-		}
-	];
-	var PRIMARY_KEYS = {
-		json: JSON_ARCHIVE,
-		markdown: "Markdown",
-		html: "HTML"
-	};
 	var emptyStats = (total) => ({
 		total,
 		succeeded: 0,
@@ -23778,7 +23577,7 @@ ${p}
 		return [...new Map(items.map((item) => [item.id, item])).values()];
 	}
 	var DialogContent = ({ onClose }) => {
-		const { listLimit: exportAllLimit, batchSize, saveToFolder, destination, syncSince } = useSettings();
+		const { listLimit: exportAllLimit, batchSize, maxChats, batchWaitSeconds, batchJitterSeconds, syncSince } = useSettings();
 		const fileInputRef = _$2(null);
 		const [exportSource, setExportSource] = h("API");
 		const [apiConversations, setApiConversations] = h([]);
@@ -23801,14 +23600,7 @@ ${p}
 		const [syncing, setSyncing] = h(false);
 		const [reading, setReading] = h(false);
 		const [selected, setSelected] = h([]);
-		const [exportType, setExportType] = h(() => PRIMARY_KEYS[getSettings().primaryFormat]);
-		const folderSupported = F$1(() => canSaveToFolder(), []);
-		const toExportFolder = destination === "folder";
 		const since = sinceToMs(syncSince);
-		const tracked = toExportFolder && exportType === JSON_ARCHIVE;
-		const folderAvailable = !toExportFolder && folderSupported && !!BULK_FORMATS.find((o) => o.key === exportType)?.folder;
-		const toFolder = folderAvailable && saveToFolder;
-		const targetRef = _$2({ kind: "zip" });
 		const disabled = processing || syncing || reading || selected.length === 0;
 		const [hasMore, setHasMore] = h(false);
 		const [hasMoreHidden, setHasMoreHidden] = h(false);
@@ -23835,8 +23627,8 @@ ${p}
 		const batchIndexRef = _$2(0);
 		const totalBatchesRef = _$2(0);
 		const cancelledRef = _$2(false);
-		const imageFailuresRef = _$2(new Map());
 		const exportedAtRef = _$2(new Date());
+		const exportControllerRef = _$2(new AbortController());
 		const fetchControllerRef = _$2(new AbortController());
 		const saveControllerRef = _$2(null);
 		const exportStatsRef = _$2(emptyStats(0));
@@ -23900,48 +23692,31 @@ ${p}
 			fetchControllerRef.current = new AbortController();
 			const { signal } = fetchControllerRef.current;
 			const settings = getSettings();
-			const bulkFormat = BULK_FORMATS.find((o) => o.key === exportType);
 			chunk.forEach((item) => {
-				const { id, title, update_time } = item;
-				const entry = conversationCache.get(id);
-				const cached = entry && entry.updateTime === update_time ? entry.conversation : void 0;
-				let conversation = cached;
+				const { id, title } = item;
+				let conversation;
 				const files = new Map();
 				requestQueue.add({
 					id,
 					name: title,
-					cached: !!cached,
 					request: async () => {
-						if (!conversation) {
-							conversation = await fetchConversation(id, signal);
-							if (targetRef.current.kind !== "files") conversationCache.set(id, {
-								updateTime: update_time,
-								conversation
-							});
-						}
-						if (exportType === JSON_ARCHIVE) {
-							const archive = await buildArchive(conversation, {
-								settings,
-								signal,
-								cache: files,
-								exportedAt: exportedAtRef.current,
-								listEntry: item
-							});
-							return {
-								conversation,
-								archive
-							};
-						}
-						if (!bulkFormat?.images || settings.imageMode === "omit" && exportType === "Markdown") return { conversation };
-						const skipped = [];
-						const prepared = await withImageAssets(conversation, skipped);
-						if (skipped.length > 0) imageFailuresRef.current.set(id, skipped);
-						return { conversation: prepared };
+						conversation ??= await fetchConversation(id, signal);
+						const archive = await buildArchive(conversation, {
+							settings,
+							signal,
+							cache: files,
+							exportedAt: exportedAtRef.current,
+							listEntry: item
+						});
+						return {
+							conversation,
+							archive
+						};
 					}
 				});
 			});
 			requestQueue.start();
-		}, [requestQueue, exportType]);
+		}, [requestQueue]);
 		p(() => {
 			const off = requestQueue.on("progress", (prog) => {
 				setProcessing(true);
@@ -23987,13 +23762,11 @@ ${p}
 			const stats = exportStatsRef.current;
 			stats.failed.push(...fetchFailures);
 			const conversations = results.map(({ conversation }) => conversation);
-			const bulkFormat = BULK_FORMATS.find((o) => o.key === exportType);
 			let result = {
 				succeeded: [],
 				failed: []
 			};
-			if (bulkFormat && conversations.length > 0) {
-				const target = targetRef.current;
+			if (conversations.length > 0) {
 				const { filenameFormat, metadata, metadataFields } = getSettings();
 				const controller = saveControllerRef.current = new AbortController();
 				const onStatus = (note) => setProgress((previous) => ({
@@ -24002,8 +23775,8 @@ ${p}
 				}));
 				onStatus(t$1("Status Writing Batch", { n: conversations.length }));
 				try {
-					result = await bulkFormat.export({
-						format: target.kind === "folder" ? withChatId(filenameFormat) : filenameFormat,
+					result = await exportAllToArchive({
+						format: filenameFormat,
 						conversations,
 						metaList: metadata ? metadataFields : [],
 						projectName: selectedProject?.display.name,
@@ -24011,7 +23784,7 @@ ${p}
 							part: partIndex,
 							total: totalParts
 						},
-						target,
+						target: { kind: "files" },
 						exportedAt: exportedAtRef.current,
 						signal: controller.signal,
 						onStatus,
@@ -24038,12 +23811,6 @@ ${p}
 			}
 			const skippedFiles = [...result.skippedFiles ?? []];
 			const partialIds = new Set(result.partialIds);
-			for (const { id } of result.succeeded) {
-				const failures = imageFailuresRef.current.get(id);
-				if (!failures) continue;
-				skippedFiles.push(...failures);
-				partialIds.add(id);
-			}
 			const complete = result.succeeded.filter(({ id }) => !partialIds.has(id));
 			const partial = result.succeeded.filter(({ id }) => partialIds.has(id));
 			stats.succeeded += complete.length;
@@ -24056,12 +23823,12 @@ ${p}
 			stats.skippedFiles.push(...skippedFiles);
 			try {
 				const listed = new Map(requested.map((item) => [item.id, item.update_time]));
-				markExported(exportType, complete);
-				markExported(exportType, complete.map(({ id }) => ({
+				markExported(JSON_ARCHIVE, complete);
+				markExported(JSON_ARCHIVE, complete.map(({ id }) => ({
 					id,
 					update_time: listed.get(id)
 				})));
-				updateFailedExports(exportType, [
+				updateFailedExports(JSON_ARCHIVE, [
 					...partial,
 					...result.failed,
 					...fetchFailures
@@ -24071,11 +23838,7 @@ ${p}
 			}
 			if (result.abortedByFatalError) stats.abortedReason = result.abortedByFatalError;
 			return !result.abortedByFatalError;
-		}, [
-			exportType,
-			exportSource,
-			selectedProject
-		]);
+		}, [exportSource, selectedProject]);
 		const finishExport = T$1((cancelled = false) => {
 			cancelledRef.current = false;
 			setProcessing(false);
@@ -24083,15 +23846,28 @@ ${p}
 			const report = {
 				...structuredClone(exportStatsRef.current),
 				cancelled,
-				format: exportType,
+				format: JSON_ARCHIVE,
 				completedAt: new Date().toISOString()
 			};
 			setExportReport(report);
 			setSavedRecord(getSavedRecord());
 			if (report.failed.length > 0 || report.partial.length > 0 || report.abortedReason) console.warn("[Exporter] Export finished with issues:", report);
-		}, [exportType]);
+		}, []);
+		const pauseBetweenBatches = T$1(async () => {
+			const { batchWaitSeconds, batchJitterSeconds } = getSettings();
+			const milliseconds = batchPauseMs(batchWaitSeconds, batchJitterSeconds);
+			const seconds = Math.ceil(milliseconds / 100) / 10;
+			setProgress((previous) => ({
+				...previous,
+				currentStatus: "",
+				currentName: "",
+				note: t$1("Batch Waiting", { n: seconds })
+			}));
+			return waitBetweenBatches(milliseconds, exportControllerRef.current.signal);
+		}, []);
 		p(() => {
 			const off = requestQueue.on("done", async (results) => {
+				const signal = exportControllerRef.current.signal;
 				const batchIdx = batchIndexRef.current;
 				const totalBatches = totalBatchesRef.current;
 				const fetchFailures = requestQueue.getSkipped().map(({ id, name, reason }) => ({
@@ -24099,12 +23875,15 @@ ${p}
 					title: name || "Untitled",
 					reason
 				}));
-				if (!await saveBatch(results, batchIdx + 1, totalBatches, pendingBatchesRef.current[batchIdx] ?? [], fetchFailures) || cancelledRef.current || batchIdx + 1 >= totalBatches) {
+				const canGoOn = await saveBatch(results, batchIdx + 1, totalBatches, pendingBatchesRef.current[batchIdx] ?? [], fetchFailures);
+				if (signal.reason === CLOSED) return;
+				if (!canGoOn || cancelledRef.current || batchIdx + 1 >= totalBatches) {
 					finishExport(cancelledRef.current);
 					return;
 				}
-				await sleep(400);
-				if (cancelledRef.current) {
+				const waited = await pauseBetweenBatches();
+				if (signal.reason === CLOSED) return;
+				if (!waited || cancelledRef.current) {
 					finishExport(true);
 					return;
 				}
@@ -24116,7 +23895,8 @@ ${p}
 			requestQueue,
 			saveBatch,
 			startApiBatch,
-			finishExport
+			finishExport,
+			pauseBetweenBatches
 		]);
 		const reloadAfterCancelledRemoval = T$1(() => {
 			setListRevision((revision) => revision + 1);
@@ -24164,6 +23944,7 @@ ${p}
 		]);
 		const cancelExport = T$1(() => {
 			cancelledRef.current = true;
+			exportControllerRef.current.abort();
 			saveControllerRef.current?.abort();
 			fetchControllerRef.current.abort();
 			requestQueue.stop();
@@ -24176,8 +23957,8 @@ ${p}
 		]);
 		const beginExport = T$1((items) => {
 			cancelledRef.current = false;
+			exportControllerRef.current = new AbortController();
 			exportedAtRef.current = new Date();
-			imageFailuresRef.current.clear();
 			exportStatsRef.current = emptyStats(items.length);
 			const chunks = chunkArray(items, batchSize);
 			pendingBatchesRef.current = chunks;
@@ -24203,9 +23984,11 @@ ${p}
 		const exportAllFromLocal = T$1(async (items) => {
 			const ids = new Set(items.map(({ id }) => id));
 			const chunks = beginExport(localConversations.filter(({ id }) => ids.has(id)));
+			const signal = exportControllerRef.current.signal;
 			let completed = 0;
 			for (let i = 0; i < chunks.length && !cancelledRef.current; i++) {
 				const canGoOn = await saveBatch(chunks[i].map((conversation) => ({ conversation })), i + 1, chunks.length, chunks[i]);
+				if (signal.reason === CLOSED) return;
 				completed += chunks[i].length;
 				const done = completed;
 				setProgress((previous) => ({
@@ -24216,21 +23999,22 @@ ${p}
 					note: ""
 				}));
 				if (!canGoOn) break;
-				if (i < chunks.length - 1) await sleep(400);
+				if (i < chunks.length - 1 && !cancelledRef.current && !await pauseBetweenBatches()) break;
 			}
-			finishExport(cancelledRef.current);
+			if (signal.reason !== CLOSED) finishExport(cancelledRef.current);
 		}, [
 			localConversations,
 			beginExport,
 			saveBatch,
-			finishExport
+			finishExport,
+			pauseBetweenBatches
 		]);
 		const exportAll = T$1(async (list) => {
-			const items = dedupeById(list);
+			const items = dedupeById(list).slice(0, maxChats || void 0);
 			if (processing || startingRef.current || items.length === 0) return;
 			startingRef.current = true;
 			try {
-				await assertCanSave();
+				assertFolderAvailable();
 			} catch (err) {
 				setFolderError(formatExportError(err));
 				return;
@@ -24238,32 +24022,14 @@ ${p}
 				startingRef.current = false;
 			}
 			setFolderError("");
-			targetRef.current = { kind: tracked ? "files" : "zip" };
-			if (toFolder) {
-				let directory;
-				try {
-					directory = await pickExportFolder();
-				} catch (err) {
-					console.error("Folder picker failed:", err);
-					alert(t$1("Export Failed", { error: err instanceof Error ? err.message : String(err) }));
-					return;
-				}
-				if (!directory) return;
-				targetRef.current = {
-					kind: "folder",
-					directory,
-					session: createFolderExportSession()
-				};
-			}
 			if (exportSource === "API") exportAllFromApi(items);
 			else await exportAllFromLocal(items);
 		}, [
 			processing,
-			tracked,
-			toFolder,
 			exportSource,
 			exportAllFromApi,
-			exportAllFromLocal
+			exportAllFromLocal,
+			maxChats
 		]);
 		const sync = T$1(async () => {
 			if (processing || syncControllerRef.current) return;
@@ -24370,6 +24136,9 @@ ${p}
 			const genRef = fetchGenRef;
 			return () => {
 				exportingRef.current = false;
+				cancelledRef.current = true;
+				exportControllerRef.current.abort(CLOSED);
+				saveControllerRef.current?.abort(CLOSED);
 				genRef.current++;
 				listAbortRef.current?.abort(CLOSED);
 				fetchControllerRef.current.abort();
@@ -24544,7 +24313,8 @@ ${p}
 			hasMoreHidden,
 			loadHiddenProjects
 		]);
-		const totalBatches = Math.ceil(selected.length / batchSize) || 1;
+		const runCount = Math.min(dedupeById(selected).length, maxChats || 1e400);
+		const eligibleCount = needsSync(dedupeById(conversations), savedRecord).length;
 		const [probeStatus, setProbeStatus] = h(null);
 		const [probeRetryAfterSecs, setProbeRetryAfterSecs] = h();
 		const [probeHeaders, setProbeHeaders] = h({});
@@ -24627,23 +24397,23 @@ ${p}
 					children: t$1("Since All")
 				})]
 			}),
-			toExportFolder && o("div", {
+			o("div", {
 				className: "ce-sync",
 				children: [
 					o("span", {
 						className: `ce-sync-text${folderError ? " ce-sync-error" : ""}`,
 						role: folderError ? "alert" : "status",
-						children: folderError || syncNote || (tracked ? t$1("Sync Summary", {
+						children: folderError || syncNote || t$1("Sync Summary", {
 							folder: "Downloads/chatgpt-export-ab",
 							...countSavedStates(conversations, savedRecord)
-						}) : "Downloads/chatgpt-export-ab")
+						})
 					}),
 					syncing && !processing && o("button", {
 						className: "ce-button ce-button-red",
 						onClick: () => syncControllerRef.current?.abort(),
 						children: t$1("Cancel")
 					}),
-					tracked && !syncing && o("div", {
+					!syncing && o("div", {
 						className: "ce-hstack",
 						children: [o("button", {
 							className: "ce-button ce-button-neutral",
@@ -24676,8 +24446,8 @@ ${p}
 				disabled: processing || syncing || reading,
 				loading,
 				error,
-				exportType,
-				savedRecord: tracked ? savedRecord : null
+				exportType: JSON_ARCHIVE,
+				savedRecord
 			}),
 			exportSource === "API" && !loading && !processing && !syncing && (hasMore || hasMoreHidden) && o("div", {
 				className: "ce-load-more",
@@ -24692,18 +24462,75 @@ ${p}
 					children: loadingMore ? `${t$1("Loading")}...` : t$1("Load more conversations", { n: selectedProjectId === null ? 100 : 50 })
 				})
 			}),
+			o("fieldset", {
+				className: "ce-bulk-controls",
+				disabled: processing || syncing || reading,
+				children: [
+					o("legend", { children: t$1("Bulk Run Controls") }),
+					o("label", { children: [t$1("Max chats per run"), o("select", {
+						className: "ce-select",
+						"aria-label": t$1("Max chats per run"),
+						value: String(maxChats),
+						onChange: (e) => updateSettings({ maxChats: Number(e.currentTarget.value) }),
+						children: [
+							20,
+							50,
+							100,
+							0
+						].map((size) => o("option", {
+							value: String(size),
+							children: size || "All"
+						}, size))
+					})] }),
+					o("label", { children: [t$1("Chats per batch"), o("select", {
+						className: "ce-select",
+						"aria-label": t$1("Chats per batch"),
+						value: String(batchSize),
+						onChange: (e) => updateSettings({ batchSize: Number(e.currentTarget.value) }),
+						children: [...new Set([batchSize, ...Array.from({ length: 10 }, (_, i) => (i + 1) * 10)])].sort((a, b) => a - b).map((size) => o("option", {
+							value: String(size),
+							children: size
+						}, size))
+					})] }),
+					o("label", { children: [t$1("Wait between batches (seconds)"), o("input", {
+						className: "ce-date",
+						"aria-label": t$1("Wait between batches (seconds)"),
+						type: "number",
+						min: "0",
+						max: "3600",
+						step: "any",
+						value: batchWaitSeconds,
+						onInput: ({ currentTarget: input }) => {
+							if (input.value !== "" && input.validity.valid) updateSettings({ batchWaitSeconds: input.valueAsNumber });
+						}
+					})] }),
+					o("label", { children: [t$1("Additive jitter (seconds, 0 off)"), o("input", {
+						className: "ce-date",
+						"aria-label": t$1("Additive jitter (seconds, 0 off)"),
+						type: "number",
+						min: "0",
+						max: "3600",
+						step: "any",
+						value: batchJitterSeconds,
+						onInput: ({ currentTarget: input }) => {
+							if (input.value !== "" && input.validity.valid) updateSettings({ batchJitterSeconds: input.valueAsNumber });
+						}
+					})] }),
+					o("p", {
+						className: "ce-run-counts",
+						role: "status",
+						children: [t$1("Bulk Run Counts", {
+							selected: dedupeById(selected).length,
+							eligible: eligibleCount,
+							run: runCount
+						}), ` · ${t$1("Folder Record Count", { n: Object.keys(savedRecord).length })}`]
+					}),
+					o("p", { children: t$1("Bulk Pacing Hint") })
+				]
+			}),
 			o("div", {
 				className: "ce-action-bar",
-				children: [o("select", {
-					className: "ce-select",
-					disabled: processing || syncing,
-					value: exportType,
-					onChange: (e) => setExportType(e.currentTarget.value),
-					children: BULK_FORMATS.map(({ key, label }) => o("option", {
-						value: key,
-						children: label
-					}, key))
-				}), o("div", {
+				children: [o("span", { children: t$1("Bulk Archive Output") }), o("div", {
 					className: "ce-action-buttons",
 					children: [
 						o("button", {
@@ -24727,38 +24554,9 @@ ${p}
 					]
 				})]
 			}),
-			folderAvailable && o("div", {
-				className: "ce-folder-option",
-				children: [o(CheckBox, {
-					label: t$1("Save to Folder"),
-					checked: saveToFolder,
-					disabled: processing,
-					onCheckedChange: (checked) => updateSettings({ saveToFolder: checked })
-				}), o("span", {
-					className: "ce-help",
-					children: [o("button", {
-						type: "button",
-						className: "ce-help-trigger",
-						"aria-label": t$1("Save to Folder"),
-						"aria-describedby": "ce-folder-option-help",
-						children: "?"
-					}), o("span", {
-						id: "ce-folder-option-help",
-						role: "tooltip",
-						className: "ce-help-tooltip",
-						children: t$1("Save to Folder Description")
-					})]
-				})]
-			}),
-			totalBatches > 1 && !processing && !toFolder && !tracked && o("p", {
-				className: "ce-batch-note",
-				children: t$1("Batch Note", {
-					n: totalBatches,
-					size: batchSize
-				})
-			}),
 			processing && o(k$1, { children: [o("div", {
 				className: "ce-progress-header",
+				role: "status",
 				children: [
 					o("span", {
 						className: "ce-progress-name",
@@ -24766,7 +24564,7 @@ ${p}
 					}),
 					o("span", {
 						className: "ce-progress-count",
-						children: progress.totalBatches > 1 && targetRef.current.kind !== "files" ? `${t$1("Batch progress", {
+						children: progress.totalBatches > 1 ? `${t$1("Batch progress", {
 							current: progress.batchIndex + 1,
 							total: progress.totalBatches
 						})} \u00B7 ${progress.completed}/${progress.total}` : `${progress.completed}/${progress.total}`
@@ -24929,54 +24727,61 @@ ${p}
 			children: o(DialogContent, { onClose: () => onChange(false) })
 		});
 	}
-	var MARGIN = 12;
-	var STEP = 12;
-	var MAX_LIFT = 180;
-	var NATIVE_CONTROL = "a, button, input, textarea, select, [role=\"button\"], [role=\"textbox\"], [contenteditable=\"true\"]";
-	function nativeControlAt(host, left, top, width, height) {
-		const xs = [
-			left + 2,
-			left + width / 2,
-			left + width - 2
-		];
-		const ys = [
-			top + 2,
-			top + height / 2,
-			top + height - 2
-		];
-		for (const x of xs) for (const y of ys) {
-			const control = document.elementsFromPoint(x, y).find((el) => !host.contains(el) && el !== host)?.closest(NATIVE_CONTROL);
-			if (control) return control;
+	var PROFILE_SELECTOR = "[data-testid=\"accounts-profile-button\"]";
+	var SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
+	var RAIL_SELECTOR = "[data-app-navigation-rail]";
+	function visibleExpanded(element) {
+		if (element.closest(`${RAIL_SELECTOR}, [hidden], [inert], [aria-hidden="true"]`)) return false;
+		const rect = element.getBoundingClientRect();
+		return rect.width >= 160 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth && rect.bottom > 0 && rect.top < innerHeight;
+	}
+	function nextNativeSibling(element) {
+		const next = element?.nextElementSibling;
+		return next?.classList.contains("ce-sidebar-entry") ? next.nextElementSibling : next ?? null;
+	}
+	function findAnchor() {
+		for (const profile of Array.from(document.querySelectorAll(PROFILE_SELECTOR))) {
+			const parent = profile.parentElement;
+			const anchor = parent?.children.length === 1 ? parent : profile;
+			if (anchor && visibleExpanded(anchor)) return anchor;
+		}
+		for (const scroll of Array.from(document.querySelectorAll(SCROLL_SELECTOR))) {
+			if (!visibleExpanded(scroll)) continue;
+			const footer = nextNativeSibling(scroll);
+			if (footer?.querySelector("button[aria-haspopup=\"menu\"]") && visibleExpanded(footer)) return footer;
 		}
 		return null;
 	}
-	function findPlacement(host, size, position, current) {
-		const corner = {
-			side: MARGIN,
-			bottom: MARGIN
-		};
-		if (typeof document.elementsFromPoint !== "function" || size.width === 0) return current ?? corner;
-		const { innerWidth, innerHeight } = window;
-		const blocker = ({ side, bottom }) => {
-			return nativeControlAt(host, position === "bottom-left" ? side : innerWidth - side - size.width, innerHeight - bottom - size.height, size.width, size.height);
-		};
-		const fits = ({ side, bottom }) => side + size.width <= innerWidth && bottom + size.height <= innerHeight;
-		if (!blocker(corner)) return corner;
-		if (current && fits(current) && !blocker(current)) return current;
-		const climb = (side) => {
-			for (let bottom = MARGIN; bottom <= MAX_LIFT; bottom += STEP) {
-				const place = {
-					side,
-					bottom
-				};
-				if (fits(place) && !blocker(place)) return place;
-			}
-			return null;
-		};
-		const above = climb(MARGIN);
-		if (above) return above;
-		const rect = blocker(corner).getBoundingClientRect();
-		return climb(Math.ceil(position === "bottom-left" ? rect.right : innerWidth - rect.left) + 24) ?? corner;
+	function SidebarEntry({ onOpen }) {
+		const [entry] = h(() => {
+			const element = document.createElement("div");
+			element.className = "ce-root ce-sidebar-entry";
+			element.lang = "en";
+			element.dir = "ltr";
+			return element;
+		});
+		y(() => {
+			const update = () => {
+				const anchor = findAnchor();
+				if (!anchor) entry.remove();
+				else if (entry.nextElementSibling !== anchor) anchor.before(entry);
+			};
+			update();
+			const timer = setInterval(update, 1e3);
+			window.addEventListener("resize", update);
+			return () => {
+				clearInterval(timer);
+				window.removeEventListener("resize", update);
+				entry.remove();
+			};
+		}, [entry]);
+		return z(o("button", {
+			type: "button",
+			className: "ce-sidebar-button",
+			"aria-haspopup": "dialog",
+			onClick: onOpen,
+			children: [o(IconArrowRightFromBracket, {}), o("span", { children: t$1("Export") })]
+		}), entry);
 	}
 	_css(".ce-toggle {\n    display: inline-flex;\n    align-items: center;\n}\n\n/* Matches ChatGPT's own switches: no border, a tinted track, a white thumb. */\n.ce-toggle-switch {\n    position: relative;\n    display: inline-flex;\n    flex-shrink: 0;\n    align-items: center;\n    width: 32px;\n    height: 20px;\n    border-radius: 9999px;\n    outline: none;\n    cursor: pointer;\n    background-color: color-mix(in srgb, var(--ce-text-primary) 10%, transparent);\n    transition: background-color 0.15s ease-out;\n}\n\n.ce-toggle-switch[data-state=\"checked\"] {\n    background-color: var(--ce-accent);\n}\n\n.ce-toggle-switch:focus-visible {\n    box-shadow: 0 0 0 2px var(--ce-accent);\n}\n\n.ce-toggle-handle {\n    display: block;\n    width: 16px;\n    height: 16px;\n    border: 1px solid #ffffff;\n    border-radius: 9999px;\n    background-color: #ffffff;\n    box-shadow: 0 1px 2px -1px #00000014;\n    transform: translateX(2px);\n    transition: transform 0.15s ease-out;\n}\n\n.ce-toggle-handle[data-state=\"checked\"] {\n    transform: translateX(14px);\n}\n\n/* The handle starts at the right edge, so it moves the other way. */\n.ce-toggle-handle:dir(rtl) {\n    transform: translateX(-2px);\n}\n\n.ce-toggle-handle[data-state=\"checked\"]:dir(rtl) {\n    transform: translateX(-14px);\n}\n\n.ce-toggle-label {\n    color: var(--ce-text-secondary);\n    margin-inline-start: 0.75rem;\n    font-size: 0.875rem;\n    font-weight: 500;\n}\n\n.ce-toggle-label:hover {\n    color: var(--ce-text-primary);\n}\n");
 	function Toggle({ label, showLabel = true, checked = true, onCheckedUpdate }) {
@@ -25424,8 +25229,8 @@ ${p}
 	}
 	_css("/*\n * The exporter owns all of its styles. The only things it takes from\n * ChatGPT are the theme variables below, each with a fallback so the UI\n * still works when ChatGPT renames or drops one, and the light/dark switch.\n */\n\nhtml {\n    --ce-text-primary: var(--color-text-primary, #0d0d0d);\n    --ce-text-secondary: var(--color-text-secondary, #5d5d5d);\n    --ce-text-tertiary: var(--color-text-tertiary, #8f8f8f);\n    --ce-border: var(--color-token-border-default, #0000001a);\n    --ce-border-light: var(--color-token-border-light, #0000000d);\n    --ce-hover: var(--color-token-list-hover-background, #0000000d);\n    /* ChatGPT's switches use this, and it follows the accent in Appearance. */\n    --ce-accent: var(--color-chart-blue, #3a83f7);\n    --ce-danger: var(--color-text-danger, #fa423e);\n    --ce-menu-arrow: var(--sidebar-surface-secondary, #ececec);\n\n    --ce-control-border: #6f6e77;\n    --ce-menu-surface: #ffffff;\n    --ce-menu-border: #0d0d0d26;\n    --ce-dialog-surface: #f3f3f3;\n    --ce-dialog-surface-plain: #ffffff;\n    --ce-card-surface: #ffffff;\n    --ce-input-surface: #fafafa;\n    --ce-track: rgb(229 231 235);\n    --ce-list-header-surface: #f9fafb;\n}\n\n:is(.dark, [data-theme=\"dark\"]) {\n    --ce-text-primary: var(--color-text-primary, #ededed);\n    --ce-text-secondary: var(--color-text-secondary, #cdcdcd);\n    --ce-text-tertiary: var(--color-text-tertiary, #afafaf);\n    --ce-border: var(--color-token-border-default, #ffffff26);\n    --ce-border-light: var(--color-token-border-light, #ffffff0d);\n    --ce-hover: var(--color-token-list-hover-background, #ffffff1a);\n    --ce-menu-arrow: var(--sidebar-surface-secondary, #212121);\n    --ce-danger: var(--color-text-danger, #ff6764);\n\n    --ce-menu-surface: #2a2a2a;\n    --ce-menu-border: var(--color-token-border-default, #ffffff26);\n    --ce-dialog-surface: #2a2a2a;\n    --ce-dialog-surface-plain: #2a2a2a;\n    --ce-card-surface: rgb(255 255 255 / 5%);\n    --ce-input-surface: #2f2f2f;\n    --ce-track: rgb(255 255 255 / 10%);\n    --ce-list-header-surface: #1f2937;\n}\n\n/*\n * Reset everything under our roots, so ChatGPT's base styles neither help\n * nor break us. :where() keeps it at zero specificity, so any of our own\n * class rules win over it.\n */\n:where(.ce-root, .ce-root *, .ce-root ::before, .ce-root ::after) {\n    box-sizing: border-box;\n    margin: 0;\n    padding: 0;\n    border: 0 solid;\n}\n\n:where(.ce-root :is(button, input, select, textarea)) {\n    font: inherit;\n    color: inherit;\n}\n\n/* A background drops the native look of a range input, so leave it alone. */\n:where(.ce-root :is(button, input:not([type=\"range\"]), select, textarea)) {\n    background-color: transparent;\n}\n\n:where(.ce-root :is(button, select, [role=\"button\"])) {\n    cursor: pointer;\n}\n\n:where(.ce-root :is(ul, ol)) {\n    list-style: none;\n}\n\n:where(.ce-root svg) {\n    display: block;\n    flex-shrink: 0;\n}\n\n:where(.ce-root [hidden]) {\n    display: none;\n}\n\n/* The host sits next to <body>, so it inherits no font from it. */\n.ce-root {\n    font-family: ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    font-size: 16px;\n    line-height: 1.5;\n}\n\n.ce-icon {\n    width: 1rem;\n    height: 1rem;\n}\n\n.ce-icon-sm {\n    width: 0.75rem;\n    height: 0.75rem;\n}\n\n.ce-icon-md {\n    width: 1.25rem;\n    height: 1.25rem;\n}\n\n.ce-icon-lg {\n    width: 1.5rem;\n    height: 1.5rem;\n}\n\n.ce-hstack {\n    display: flex;\n    align-items: center;\n    gap: 0.5rem;\n}\n\n.ce-mt-2 {\n    margin-top: 0.5rem;\n}\n\n.ce-truncate {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n@keyframes ce-fade-in {\n    from {\n        opacity: 0;\n    }\n    to {\n        opacity: 1;\n    }\n}\n\n@keyframes ce-slide-up {\n    from {\n        transform: translateY(100%);\n    }\n    to {\n        transform: translateY(0);\n    }\n}\n\n@keyframes ce-pointer-fade-in {\n    from {\n        opacity: 0;\n        pointer-events: none;\n    }\n    to {\n        opacity: 1;\n        pointer-events: auto;\n    }\n}\n\n@keyframes ce-rotate {\n    from {\n        transform: rotate(0deg);\n    }\n    to {\n        transform: rotate(360deg);\n    }\n}\n\n@keyframes ce-circular-dash {\n    0% {\n        stroke-dasharray: 1px, 200px;\n        stroke-dashoffset: 0;\n    }\n    50% {\n        stroke-dasharray: 100px, 200px;\n        stroke-dashoffset: -15px;\n    }\n    100% {\n        stroke-dasharray: 100px, 200px;\n        stroke-dashoffset: -125px;\n    }\n}\n");
 	_css(".ce-timestamp {\n    display: block;\n    width: 100%;\n    font-size: 0.875rem;\n    line-height: 1.25rem;\n    text-align: right;\n    color: var(--ce-text-tertiary);\n}\n\nspan[data-time-format] {\n    display: none;\n}\n\nhtml[data-time-format=\"12\"] span[data-time-format=\"12\"] {\n    display: inline;\n}\n\nhtml[data-time-format=\"24\"] span[data-time-format=\"24\"] {\n    display: inline;\n}\n");
-	_css("/* Native <dialog>: the backdrop replaces a separate overlay element. */\n.ce-dialog::backdrop {\n    background-color: rgba(0, 0, 0, 0.44);\n    animation: ce-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.ce-dialog {\n    color: var(--ce-text-primary);\n    background-color: var(--ce-dialog-surface);\n    border-radius: 6px;\n    box-shadow: hsl(206 22% 7% / 35%) 0px 10px 38px -10px, hsl(206 22% 7% / 20%) 0px 10px 20px -15px;\n    position: fixed;\n    /* The UA sheet sets inset: 0 and margin: auto on a modal <dialog>. */\n    inset: 50% auto auto 50%;\n    margin: 0;\n    border: 0;\n    transform: translate(-50%, -50%);\n    width: 90vw;\n    max-width: 560px;\n    max-height: 85vh;\n    overflow: hidden;\n    padding: 16px 24px;\n    outline: none;\n    animation: ce-content-show 150ms cubic-bezier(0.16, 1, 0.3, 1);\n    display: flex;\n    flex-direction: column;\n}\n\n/* display: flex above would otherwise show a closed <dialog>. */\n.ce-dialog:not([open]) {\n    display: none;\n}\n\n.ce-dialog-plain {\n    background-color: var(--ce-dialog-surface-plain);\n}\n\n:is(.dark, [data-theme=\"dark\"]) .ce-dialog {\n    border: 1px solid #40414f;\n}\n\n.ce-dialog-title {\n    margin: 0 0 16px 0;\n    font-weight: 500;\n    font-size: 20px;\n    line-height: 1.5;\n    flex-shrink: 0;\n}\n\n.ce-dialog-body {\n    flex: 1;\n    min-height: 0;\n    overflow-y: auto;\n    overflow-x: hidden;\n}\n\n.ce-dialog-footer {\n    display: flex;\n    flex-shrink: 0;\n    justify-content: flex-end;\n    padding-top: 16px;\n}\n\n.ce-button {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    border-radius: 4px;\n    padding: 0 15px;\n    font-size: 15px;\n    line-height: 1;\n    height: 35px;\n}\n.ce-button-strong {\n    font-weight: 700;\n}\n.ce-button-green {\n    background-color: #ddf3e4;\n    color: #18794e;\n}\n.ce-button-green:hover {\n    background-color: #ccebd7;\n}\n.ce-button-red {\n    background-color: #f9d9d9;\n    color: #a71d2a;\n}\n.ce-button-neutral {\n    color: #6f6e77;\n    border: 1px solid #6f6e77;\n    font-size: 13px;\n    height: 26px;\n    padding: 0 8px;\n}\n.ce-button-neutral:hover {\n    background-color: rgba(111, 110, 119, 0.1);\n}\n:is(.dark, [data-theme=\"dark\"]) .ce-button-neutral {\n    color: #a0a0a8;\n    border-color: #a0a0a8;\n}\n:is(.dark, [data-theme=\"dark\"]) .ce-button-neutral:hover {\n    background-color: rgba(160, 160, 168, 0.1);\n}\n.ce-button:disabled,\n.ce-button:disabled:hover {\n    opacity: 0.5;\n    color: #6f6e77;\n    background-color: #e0e0e0;\n    cursor: not-allowed;\n}\n\n.ce-icon-button {\n    border-radius: 100%;\n    height: 25px;\n    width: 25px;\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    color: var(--ce-text-secondary);\n}\n.ce-icon-button:hover {\n    background-color: var(--ce-hover);\n}\n\n.ce-close-button {\n    position: absolute;\n    top: 10px;\n    inset-inline-end: 10px;\n}\n\n.ce-input {\n    width: 100%;\n    flex: 1;\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    border-radius: 4px;\n    padding: 0 10px;\n    font-size: 15px;\n    line-height: 1;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n    box-shadow: 0 0 0 1px var(--ce-control-border);\n    height: 35px;\n    outline: none;\n}\n\n.ce-select {\n    appearance: none;\n    height: 2rem;\n    padding-block: 0;\n    padding-inline: 0.5rem 2rem;\n    width: auto;\n    min-width: 7.5rem;\n    border-radius: 4px;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n    /* Our own chevron, since appearance: none drops the native one. */\n    background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238f8f8f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E\");\n    background-repeat: no-repeat;\n    background-position: right 0.5rem center;\n    background-size: 1rem;\n    box-shadow: 0 0 0 1px var(--ce-control-border);\n}\n\n/* background-position has no logical keywords. */\n.ce-select:dir(rtl) {\n    background-position: left 0.5rem center;\n}\n\n.ce-select:disabled {\n    opacity: 0.6;\n    cursor: not-allowed;\n}\n\n/* ── Export dialog ── */\n\n.ce-export-source {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    padding-bottom: 12px;\n    margin-bottom: 12px;\n    border-bottom: 1px solid var(--ce-border);\n    color: var(--ce-text-secondary);\n}\n\n.ce-project-select {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    margin-bottom: 12px;\n    color: var(--ce-text-secondary);\n}\n\n.ce-select-search {\n    width: 100%;\n    padding: 8px 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    border-radius: 4px 4px 0 0;\n    font-size: 14px;\n    outline: none;\n    flex-shrink: 0;\n}\n.ce-select-search::placeholder {\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-toolbar {\n    display: flex;\n    align-items: center;\n    /* Minimum breathing room between the select-all label and the right\n       group once the auto margin collapses under pressure */\n    gap: 12px;\n    padding: 12px 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    flex-shrink: 0;\n}\n\n/* CJK labels wrap per-character when the row is squeezed — never shrink it */\n.ce-select-toolbar .ce-checkbox {\n    white-space: nowrap;\n    flex-shrink: 0;\n}\n\n.ce-select-toolbar-end {\n    display: flex;\n    align-items: center;\n    gap: 8px;\n    margin-inline-start: auto;\n    min-width: 0;\n}\n\n.ce-toolbar-loading {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    min-width: 0;\n    overflow: hidden;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-toolbar-status {\n    flex-shrink: 0;\n    height: auto;\n    font-size: 0.75rem;\n    padding-block: 2px;\n    padding-inline: 0.5rem 2rem;\n    width: 8.5rem;\n    text-overflow: ellipsis;\n}\n\n.ce-toolbar-hint {\n    min-width: 0;\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    font-size: 0.75rem;\n    color: var(--ce-text-tertiary);\n    /* Highest shrink factor: the hint collapses before the loading\n       indicator starts truncating */\n    flex-shrink: 99;\n}\n\n.ce-toolbar-count {\n    flex-shrink: 0;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    font-weight: 500;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-list {\n    position: relative;\n    width: 100%;\n    flex: 1;\n    min-height: 120px;\n    padding: 12px 16px;\n    overflow-x: hidden;\n    overflow-y: auto;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 0 0 4px 4px;\n    white-space: nowrap;\n}\n\n.ce-select-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    overflow: hidden;\n}\n\n.ce-select-item-empty {\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-item .ce-checkbox {\n    flex: 1;\n    min-width: 0;\n}\n\n.ce-select-item .ce-checkbox-label {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.ce-starred {\n    flex-shrink: 0;\n    color: #f59e0b;\n}\n\n.ce-select-item-meta {\n    flex-shrink: 0;\n    font-size: 0.7rem;\n    color: var(--ce-text-tertiary);\n    white-space: nowrap;\n    font-variant-numeric: tabular-nums;\n    min-width: 6.5rem;\n    text-align: end;\n}\n.ce-select-item-meta-active {\n    color: var(--ce-text-secondary);\n    font-weight: 600;\n}\n\n/* ── Sortable column header row ── */\n.ce-list-header {\n    display: flex;\n    align-items: center;\n    padding: 0 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    background: var(--ce-list-header-surface);\n    user-select: none;\n    flex-shrink: 0;\n}\n\n.ce-list-header-cell {\n    flex-shrink: 0;\n    font-size: 0.68rem;\n    font-weight: 600;\n    color: var(--ce-text-tertiary);\n    letter-spacing: 0.03em;\n    text-transform: uppercase;\n    padding: 5px 4px;\n    white-space: nowrap;\n    min-width: 6.5rem;\n    text-align: end;\n}\n.ce-list-header-cell:hover {\n    color: var(--ce-text-primary);\n}\n.ce-list-header-cell-title {\n    flex: 1;\n    text-align: start;\n    padding-inline-start: 28px; /* align with checkbox label */\n}\n.ce-list-header-cell-active {\n    color: var(--ce-accent);\n}\n\n.ce-load-more {\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    gap: 8px;\n    margin: 8px 0 4px;\n}\n\n.ce-muted-count {\n    font-size: 0.75rem;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-action-bar {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 8px;\n    margin-top: 12px;\n}\n\n.ce-action-bar > .ce-select {\n    flex-shrink: 0;\n}\n\n/* The buttons wrap as one group, so Export never sits alone on its own row.\n   They only wrap among themselves when long labels overflow a full row. */\n.ce-action-buttons {\n    display: flex;\n    flex-wrap: wrap;\n    justify-content: flex-end;\n    flex-shrink: 0;\n    gap: 8px;\n    max-width: 100%;\n    margin-inline-start: auto;\n}\n\n.ce-batch-note {\n    margin-top: 6px;\n    font-size: 0.75rem;\n    text-align: end;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-since {\n    display: flex;\n    align-items: center;\n    gap: 12px;\n    margin-bottom: 10px;\n}\n\n.ce-date {\n    height: 2rem;\n    padding: 0 0.5rem;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 4px;\n    font: inherit;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n}\n\n.ce-sync {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 12px;\n    margin-bottom: 10px;\n}\n\n.ce-sync .ce-button {\n    flex-shrink: 0;\n}\n\n.ce-sync-text {\n    min-width: 0;\n    font-size: 0.8rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-sync-error {\n    color: var(--ce-danger);\n}\n\n.ce-saved-state {\n    flex-shrink: 0;\n    font-size: 0.7rem;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-saved-state-new,\n.ce-saved-state-changed {\n    color: var(--ce-accent);\n    font-weight: 600;\n}\n\n.ce-saved-state-incomplete {\n    color: var(--ce-danger);\n}\n\n.ce-folder-option {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    margin-top: 10px;\n}\n\n.ce-help {\n    position: relative;\n    display: inline-flex;\n}\n\n.ce-help-trigger {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    width: 16px;\n    height: 16px;\n    border: 1px solid var(--ce-text-tertiary);\n    border-radius: 50%;\n    font-size: 11px;\n    font-weight: 600;\n    line-height: 1;\n    color: var(--ce-text-tertiary);\n    cursor: help;\n}\n\n.ce-help-trigger:hover,\n.ce-help-trigger:focus-visible {\n    border-color: var(--ce-text-secondary);\n    color: var(--ce-text-secondary);\n}\n\n/* Opens upward: the option sits at the bottom of the dialog, which clips. */\n.ce-help-tooltip {\n    position: absolute;\n    bottom: calc(100% + 6px);\n    inset-inline-start: -8px;\n    z-index: 1;\n    width: max-content;\n    max-width: 320px;\n    padding: 8px 10px;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 6px;\n    background-color: var(--ce-menu-surface);\n    box-shadow: 0 4px 12px rgb(0 0 0 / 15%);\n    font-size: 0.75rem;\n    line-height: 1.45;\n    color: var(--ce-text-primary);\n    visibility: hidden;\n    opacity: 0;\n    transition: opacity 120ms;\n    pointer-events: none;\n}\n\n.ce-help:hover .ce-help-tooltip,\n.ce-help-trigger:focus + .ce-help-tooltip {\n    visibility: visible;\n    opacity: 1;\n}\n\n.ce-progress-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 8px;\n    margin: 8px 0 4px;\n}\n\n.ce-progress-name {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-progress-count {\n    flex-shrink: 0;\n    font-size: 0.875rem;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-progress {\n    width: 100%;\n    height: 10px;\n    margin-bottom: 16px;\n    border-radius: 9999px;\n    background-color: var(--ce-track);\n}\n\n.ce-progress-bar {\n    height: 100%;\n    border-radius: 9999px;\n    background-color: var(--ce-accent);\n}\n\n.ce-progress-bar-waiting {\n    background-color: #f59e0b;\n}\n\n/* Shrinks and scrolls on its own, so a long report does not push the\n   options below it out of the dialog, which clips instead of scrolling. */\n.ce-export-report {\n    flex-shrink: 1;\n    min-height: 96px;\n    overflow-y: auto;\n    margin-top: 12px;\n    padding: 12px 14px;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 6px;\n    background-color: var(--ce-list-header-surface);\n    font-size: 0.85rem;\n    color: var(--ce-text-primary);\n}\n\n.ce-export-report-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 8px;\n    margin-bottom: 6px;\n}\n\n.ce-export-report-title {\n    font-weight: 600;\n    font-size: 0.92rem;\n}\n\n.ce-export-report-warning {\n    margin-bottom: 6px;\n    color: var(--ce-danger);\n    font-size: 0.8rem;\n}\n\n.ce-export-report-stats {\n    display: flex;\n    flex-wrap: wrap;\n    gap: 12px;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-secondary);\n}\n\n.ce-export-report-ok {\n    margin-top: 6px;\n    font-size: 0.8rem;\n    color: var(--ce-accent);\n}\n\n.ce-export-report-failures-title {\n    margin-top: 10px;\n    margin-bottom: 4px;\n    font-weight: 600;\n    font-size: 0.8rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-export-report-list {\n    max-height: 140px;\n    overflow-y: auto;\n    padding: 6px 8px;\n    border: 1px solid var(--ce-border);\n    border-radius: 4px;\n    background-color: var(--ce-input-surface);\n    font-size: 0.76rem;\n    line-height: 1.45;\n}\n\n.ce-export-report-item {\n    padding: 4px 0;\n    border-bottom: 1px solid var(--ce-border);\n    word-break: break-word;\n}\n\n.ce-export-report-item:last-child {\n    border-bottom: none;\n}\n\n.ce-export-report-actions {\n    display: flex;\n    flex-wrap: wrap;\n    gap: 8px;\n    margin-top: 8px;\n}\n\n@media (max-width: 480px) {\n    .ce-dialog { max-height: 90vh; }\n    .ce-list-header-cell:last-child { display: none; }\n    .ce-select-item-meta:last-child { display: none; }\n    .ce-action-bar > .ce-select { width: 100%; }\n}\n\n@keyframes ce-content-show {\n    from {\n        opacity: 0;\n        transform: translate(-50%, -48%) scale(0.96);\n    }\n    to {\n        opacity: 1;\n        transform: translate(-50%, -50%) scale(1);\n    }\n}\n\n/* What the user types takes its own direction, so a Latin file name stays\n   left to right in the Arabic UI. dir=\"auto\" would do the same, but it\n   turns an empty field left to right and moves the placeholder with it. */\n.ce-input,\n.ce-select-search {\n    unicode-bidi: plaintext;\n}\n");
-	_css(".ce-control {\n    position: fixed;\n    z-index: 2147483000;\n    display: flex;\n    flex-direction: column;\n    gap: 8px;\n    max-width: min(320px, calc(100vw - 24px));\n    font-size: 14px;\n    line-height: 20px;\n    color: var(--ce-text-primary);\n    /* Only the visible boxes take clicks, not the gaps between them */\n    pointer-events: none;\n}\n\n.ce-control > * {\n    pointer-events: auto;\n}\n\n.ce-control-bottom-left {\n    align-items: flex-start;\n}\n\n.ce-control-bottom-right {\n    align-items: flex-end;\n}\n\n.ce-control-toggle,\n.ce-panel,\n.ce-status {\n    background-color: var(--ce-menu-surface);\n    border: 1px solid var(--ce-menu-border);\n    box-shadow: 0 4px 16px rgb(0 0 0 / 14%);\n}\n\n.ce-control-toggle {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    height: 36px;\n    padding: 0 12px;\n    border-radius: 18px;\n}\n\n.ce-control-toggle:hover {\n    background-image: linear-gradient(var(--ce-hover), var(--ce-hover));\n}\n\n.ce-panel {\n    display: flex;\n    flex-direction: column;\n    gap: 2px;\n    width: 250px;\n    max-height: calc(100vh - 100px);\n    overflow-y: auto;\n    padding: 8px;\n    border-radius: 12px;\n}\n\n.ce-panel-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    padding: 0 0 4px 8px;\n    font-size: 12px;\n    color: var(--ce-text-secondary);\n}\n\n.ce-panel-item {\n    display: flex;\n    align-items: center;\n    flex-shrink: 0;\n    gap: 8px;\n    min-height: 34px;\n    padding: 6px 8px;\n    border-radius: 8px;\n    text-align: start;\n}\n\n.ce-panel-item:not(:disabled):hover {\n    background-color: var(--ce-hover);\n}\n\n.ce-panel-item:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.ce-panel-primary,\n.ce-panel-primary:not(:disabled):hover {\n    background-color: #18794e;\n    color: #ffffff;\n    font-weight: 600;\n}\n\n.ce-panel-primary:not(:disabled):hover {\n    background-color: #11633f;\n}\n\n.ce-panel-more {\n    display: flex;\n    flex-direction: column;\n    margin-inline-start: 12px;\n    border-inline-start: 1px solid var(--ce-border);\n    padding-inline-start: 4px;\n}\n\n.ce-panel-caret {\n    margin-inline-start: auto;\n}\n\n.ce-control :is(button):focus-visible {\n    outline: 2px solid var(--ce-accent);\n    outline-offset: 1px;\n}\n\n.ce-status {\n    display: flex;\n    align-items: flex-start;\n    gap: 8px;\n    width: 300px;\n    padding: 10px 12px;\n    border-radius: 10px;\n    border-inline-start-width: 4px;\n}\n\n.ce-status-text {\n    flex: 1;\n    min-width: 0;\n    overflow-wrap: anywhere;\n}\n\n.ce-status-success {\n    border-inline-start-color: #30a46c;\n}\n\n.ce-status-partial {\n    border-inline-start-color: #f5a623;\n}\n\n.ce-status-error {\n    border-inline-start-color: var(--ce-danger);\n}\n\n.ce-status-warnings {\n    max-height: 160px;\n    margin-top: 4px;\n    overflow-y: auto;\n    font-size: 12px;\n    line-height: 16px;\n    color: var(--ce-text-secondary);\n}\n");
+	_css("/* Native <dialog>: the backdrop replaces a separate overlay element. */\n.ce-dialog::backdrop {\n    background-color: rgba(0, 0, 0, 0.44);\n    animation: ce-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.ce-dialog {\n    color: var(--ce-text-primary);\n    background-color: var(--ce-dialog-surface);\n    border-radius: 6px;\n    box-shadow: hsl(206 22% 7% / 35%) 0px 10px 38px -10px, hsl(206 22% 7% / 20%) 0px 10px 20px -15px;\n    position: fixed;\n    /* The UA sheet sets inset: 0 and margin: auto on a modal <dialog>. */\n    inset: 50% auto auto 50%;\n    margin: 0;\n    border: 0;\n    transform: translate(-50%, -50%);\n    width: 90vw;\n    max-width: 560px;\n    max-height: 85vh;\n    overflow: hidden;\n    padding: 16px 24px;\n    outline: none;\n    animation: ce-content-show 150ms cubic-bezier(0.16, 1, 0.3, 1);\n    display: flex;\n    flex-direction: column;\n}\n\n/* display: flex above would otherwise show a closed <dialog>. */\n.ce-dialog:not([open]) {\n    display: none;\n}\n\n.ce-dialog-plain {\n    background-color: var(--ce-dialog-surface-plain);\n}\n\n:is(.dark, [data-theme=\"dark\"]) .ce-dialog {\n    border: 1px solid #40414f;\n}\n\n.ce-dialog-title {\n    margin: 0 0 16px 0;\n    font-weight: 500;\n    font-size: 20px;\n    line-height: 1.5;\n    flex-shrink: 0;\n}\n\n.ce-dialog-body {\n    flex: 1;\n    min-height: 0;\n    overflow-y: auto;\n    overflow-x: hidden;\n}\n\n.ce-dialog-footer {\n    display: flex;\n    flex-shrink: 0;\n    justify-content: flex-end;\n    padding-top: 16px;\n}\n\n.ce-button {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    border-radius: 4px;\n    padding: 0 15px;\n    font-size: 15px;\n    line-height: 1;\n    height: 35px;\n}\n.ce-button-strong {\n    font-weight: 700;\n}\n.ce-button-green {\n    background-color: #ddf3e4;\n    color: #18794e;\n}\n.ce-button-green:hover {\n    background-color: #ccebd7;\n}\n.ce-button-red {\n    background-color: #f9d9d9;\n    color: #a71d2a;\n}\n.ce-button-neutral {\n    color: #6f6e77;\n    border: 1px solid #6f6e77;\n    font-size: 13px;\n    height: 26px;\n    padding: 0 8px;\n}\n.ce-button-neutral:hover {\n    background-color: rgba(111, 110, 119, 0.1);\n}\n:is(.dark, [data-theme=\"dark\"]) .ce-button-neutral {\n    color: #a0a0a8;\n    border-color: #a0a0a8;\n}\n:is(.dark, [data-theme=\"dark\"]) .ce-button-neutral:hover {\n    background-color: rgba(160, 160, 168, 0.1);\n}\n.ce-button:disabled,\n.ce-button:disabled:hover {\n    opacity: 0.5;\n    color: #6f6e77;\n    background-color: #e0e0e0;\n    cursor: not-allowed;\n}\n\n.ce-icon-button {\n    border-radius: 100%;\n    height: 25px;\n    width: 25px;\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    color: var(--ce-text-secondary);\n}\n.ce-icon-button:hover {\n    background-color: var(--ce-hover);\n}\n\n.ce-close-button {\n    position: absolute;\n    top: 10px;\n    inset-inline-end: 10px;\n}\n\n.ce-input {\n    width: 100%;\n    flex: 1;\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    border-radius: 4px;\n    padding: 0 10px;\n    font-size: 15px;\n    line-height: 1;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n    box-shadow: 0 0 0 1px var(--ce-control-border);\n    height: 35px;\n    outline: none;\n}\n\n.ce-select {\n    appearance: none;\n    height: 2rem;\n    padding-block: 0;\n    padding-inline: 0.5rem 2rem;\n    width: auto;\n    min-width: 7.5rem;\n    border-radius: 4px;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n    /* Our own chevron, since appearance: none drops the native one. */\n    background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238f8f8f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E\");\n    background-repeat: no-repeat;\n    background-position: right 0.5rem center;\n    background-size: 1rem;\n    box-shadow: 0 0 0 1px var(--ce-control-border);\n}\n\n/* background-position has no logical keywords. */\n.ce-select:dir(rtl) {\n    background-position: left 0.5rem center;\n}\n\n.ce-select:disabled {\n    opacity: 0.6;\n    cursor: not-allowed;\n}\n\n/* ── Export dialog ── */\n\n.ce-export-source {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    padding-bottom: 12px;\n    margin-bottom: 12px;\n    border-bottom: 1px solid var(--ce-border);\n    color: var(--ce-text-secondary);\n}\n\n.ce-project-select {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    margin-bottom: 12px;\n    color: var(--ce-text-secondary);\n}\n\n.ce-select-search {\n    width: 100%;\n    padding: 8px 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    border-radius: 4px 4px 0 0;\n    font-size: 14px;\n    outline: none;\n    flex-shrink: 0;\n}\n.ce-select-search::placeholder {\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-toolbar {\n    display: flex;\n    align-items: center;\n    /* Minimum breathing room between the select-all label and the right\n       group once the auto margin collapses under pressure */\n    gap: 12px;\n    padding: 12px 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    flex-shrink: 0;\n}\n\n/* CJK labels wrap per-character when the row is squeezed — never shrink it */\n.ce-select-toolbar .ce-checkbox {\n    white-space: nowrap;\n    flex-shrink: 0;\n}\n\n.ce-select-toolbar-end {\n    display: flex;\n    align-items: center;\n    gap: 8px;\n    margin-inline-start: auto;\n    min-width: 0;\n}\n\n.ce-toolbar-loading {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    min-width: 0;\n    overflow: hidden;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-toolbar-status {\n    flex-shrink: 0;\n    height: auto;\n    font-size: 0.75rem;\n    padding-block: 2px;\n    padding-inline: 0.5rem 2rem;\n    width: 8.5rem;\n    text-overflow: ellipsis;\n}\n\n.ce-toolbar-hint {\n    min-width: 0;\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    font-size: 0.75rem;\n    color: var(--ce-text-tertiary);\n    /* Highest shrink factor: the hint collapses before the loading\n       indicator starts truncating */\n    flex-shrink: 99;\n}\n\n.ce-toolbar-count {\n    flex-shrink: 0;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    font-weight: 500;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-list {\n    position: relative;\n    width: 100%;\n    flex: 1;\n    min-height: 120px;\n    padding: 12px 16px;\n    overflow-x: hidden;\n    overflow-y: auto;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 0 0 4px 4px;\n    white-space: nowrap;\n}\n\n.ce-select-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    overflow: hidden;\n}\n\n.ce-select-item-empty {\n    color: var(--ce-text-tertiary);\n}\n\n.ce-select-item .ce-checkbox {\n    flex: 1;\n    min-width: 0;\n}\n\n.ce-select-item .ce-checkbox-label {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.ce-starred {\n    flex-shrink: 0;\n    color: #f59e0b;\n}\n\n.ce-select-item-meta {\n    flex-shrink: 0;\n    font-size: 0.7rem;\n    color: var(--ce-text-tertiary);\n    white-space: nowrap;\n    font-variant-numeric: tabular-nums;\n    min-width: 6.5rem;\n    text-align: end;\n}\n.ce-select-item-meta-active {\n    color: var(--ce-text-secondary);\n    font-weight: 600;\n}\n\n/* ── Sortable column header row ── */\n.ce-list-header {\n    display: flex;\n    align-items: center;\n    padding: 0 16px;\n    border: 1px solid var(--ce-control-border);\n    border-bottom: none;\n    background: var(--ce-list-header-surface);\n    user-select: none;\n    flex-shrink: 0;\n}\n\n.ce-list-header-cell {\n    flex-shrink: 0;\n    font-size: 0.68rem;\n    font-weight: 600;\n    color: var(--ce-text-tertiary);\n    letter-spacing: 0.03em;\n    text-transform: uppercase;\n    padding: 5px 4px;\n    white-space: nowrap;\n    min-width: 6.5rem;\n    text-align: end;\n}\n.ce-list-header-cell:hover {\n    color: var(--ce-text-primary);\n}\n.ce-list-header-cell-title {\n    flex: 1;\n    text-align: start;\n    padding-inline-start: 28px; /* align with checkbox label */\n}\n.ce-list-header-cell-active {\n    color: var(--ce-accent);\n}\n\n.ce-load-more {\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    gap: 8px;\n    margin: 8px 0 4px;\n}\n\n.ce-muted-count {\n    font-size: 0.75rem;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-action-bar {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 8px;\n    margin-top: 12px;\n}\n\n.ce-action-bar > .ce-select {\n    flex-shrink: 0;\n}\n\n/* The buttons wrap as one group, so Export never sits alone on its own row.\n   They only wrap among themselves when long labels overflow a full row. */\n.ce-action-buttons {\n    display: flex;\n    flex-wrap: wrap;\n    justify-content: flex-end;\n    flex-shrink: 0;\n    gap: 8px;\n    max-width: 100%;\n    margin-inline-start: auto;\n}\n\n.ce-batch-note {\n    margin-top: 6px;\n    font-size: 0.75rem;\n    text-align: end;\n    color: var(--ce-text-tertiary);\n}\n\n/* 10 - Run limits and batch pacing are separate from list loading */\n.ce-bulk-controls {\n    display: grid;\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    gap: 8px 12px;\n    margin: 10px 0;\n    padding: 10px;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 4px;\n    font-size: 0.8rem;\n}\n\n.ce-bulk-controls label {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    min-width: 0;\n}\n\n.ce-bulk-controls input,\n.ce-bulk-controls select {\n    width: 100%;\n    min-width: 0;\n}\n\n.ce-bulk-controls p {\n    grid-column: 1 / -1;\n    margin: 0;\n    color: var(--ce-text-secondary);\n}\n\n.ce-since {\n    display: flex;\n    align-items: center;\n    gap: 12px;\n    margin-bottom: 10px;\n}\n\n.ce-date {\n    height: 2rem;\n    padding: 0 0.5rem;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 4px;\n    font: inherit;\n    color: var(--ce-text-primary);\n    background-color: var(--ce-input-surface);\n}\n\n.ce-sync {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 12px;\n    margin-bottom: 10px;\n}\n\n.ce-sync .ce-button {\n    flex-shrink: 0;\n}\n\n.ce-sync-text {\n    min-width: 0;\n    font-size: 0.8rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-sync-error {\n    color: var(--ce-danger);\n}\n\n.ce-saved-state {\n    flex-shrink: 0;\n    font-size: 0.7rem;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-saved-state-new,\n.ce-saved-state-changed {\n    color: var(--ce-accent);\n    font-weight: 600;\n}\n\n.ce-saved-state-incomplete {\n    color: var(--ce-danger);\n}\n\n.ce-folder-option {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    margin-top: 10px;\n}\n\n.ce-help {\n    position: relative;\n    display: inline-flex;\n}\n\n.ce-help-trigger {\n    display: inline-flex;\n    align-items: center;\n    justify-content: center;\n    width: 16px;\n    height: 16px;\n    border: 1px solid var(--ce-text-tertiary);\n    border-radius: 50%;\n    font-size: 11px;\n    font-weight: 600;\n    line-height: 1;\n    color: var(--ce-text-tertiary);\n    cursor: help;\n}\n\n.ce-help-trigger:hover,\n.ce-help-trigger:focus-visible {\n    border-color: var(--ce-text-secondary);\n    color: var(--ce-text-secondary);\n}\n\n/* Opens upward: the option sits at the bottom of the dialog, which clips. */\n.ce-help-tooltip {\n    position: absolute;\n    bottom: calc(100% + 6px);\n    inset-inline-start: -8px;\n    z-index: 1;\n    width: max-content;\n    max-width: 320px;\n    padding: 8px 10px;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 6px;\n    background-color: var(--ce-menu-surface);\n    box-shadow: 0 4px 12px rgb(0 0 0 / 15%);\n    font-size: 0.75rem;\n    line-height: 1.45;\n    color: var(--ce-text-primary);\n    visibility: hidden;\n    opacity: 0;\n    transition: opacity 120ms;\n    pointer-events: none;\n}\n\n.ce-help:hover .ce-help-tooltip,\n.ce-help-trigger:focus + .ce-help-tooltip {\n    visibility: visible;\n    opacity: 1;\n}\n\n.ce-progress-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 8px;\n    margin: 8px 0 4px;\n}\n\n.ce-progress-name {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n    font-size: 0.875rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-progress-count {\n    flex-shrink: 0;\n    font-size: 0.875rem;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-tertiary);\n}\n\n.ce-progress {\n    width: 100%;\n    height: 10px;\n    margin-bottom: 16px;\n    border-radius: 9999px;\n    background-color: var(--ce-track);\n}\n\n.ce-progress-bar {\n    height: 100%;\n    border-radius: 9999px;\n    background-color: var(--ce-accent);\n}\n\n.ce-progress-bar-waiting {\n    background-color: #f59e0b;\n}\n\n/* Shrinks and scrolls on its own, so a long report does not push the\n   options below it out of the dialog, which clips instead of scrolling. */\n.ce-export-report {\n    flex-shrink: 1;\n    min-height: 96px;\n    overflow-y: auto;\n    margin-top: 12px;\n    padding: 12px 14px;\n    border: 1px solid var(--ce-control-border);\n    border-radius: 6px;\n    background-color: var(--ce-list-header-surface);\n    font-size: 0.85rem;\n    color: var(--ce-text-primary);\n}\n\n.ce-export-report-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 8px;\n    margin-bottom: 6px;\n}\n\n.ce-export-report-title {\n    font-weight: 600;\n    font-size: 0.92rem;\n}\n\n.ce-export-report-warning {\n    margin-bottom: 6px;\n    color: var(--ce-danger);\n    font-size: 0.8rem;\n}\n\n.ce-export-report-stats {\n    display: flex;\n    flex-wrap: wrap;\n    gap: 12px;\n    font-variant-numeric: tabular-nums;\n    color: var(--ce-text-secondary);\n}\n\n.ce-export-report-ok {\n    margin-top: 6px;\n    font-size: 0.8rem;\n    color: var(--ce-accent);\n}\n\n.ce-export-report-failures-title {\n    margin-top: 10px;\n    margin-bottom: 4px;\n    font-weight: 600;\n    font-size: 0.8rem;\n    color: var(--ce-text-secondary);\n}\n\n.ce-export-report-list {\n    max-height: 140px;\n    overflow-y: auto;\n    padding: 6px 8px;\n    border: 1px solid var(--ce-border);\n    border-radius: 4px;\n    background-color: var(--ce-input-surface);\n    font-size: 0.76rem;\n    line-height: 1.45;\n}\n\n.ce-export-report-item {\n    padding: 4px 0;\n    border-bottom: 1px solid var(--ce-border);\n    word-break: break-word;\n}\n\n.ce-export-report-item:last-child {\n    border-bottom: none;\n}\n\n.ce-export-report-actions {\n    display: flex;\n    flex-wrap: wrap;\n    gap: 8px;\n    margin-top: 8px;\n}\n\n@media (max-width: 480px) {\n    .ce-dialog { max-height: 90vh; }\n    .ce-list-header-cell:last-child { display: none; }\n    .ce-select-item-meta:last-child { display: none; }\n    .ce-action-bar > .ce-select { width: 100%; }\n}\n\n@keyframes ce-content-show {\n    from {\n        opacity: 0;\n        transform: translate(-50%, -48%) scale(0.96);\n    }\n    to {\n        opacity: 1;\n        transform: translate(-50%, -50%) scale(1);\n    }\n}\n\n/* What the user types takes its own direction, so a Latin file name stays\n   left to right in the Arabic UI. dir=\"auto\" would do the same, but it\n   turns an empty field left to right and moves the placeholder with it. */\n.ce-input,\n.ce-select-search {\n    unicode-bidi: plaintext;\n}\n");
+	_css(".ce-control {\n    position: fixed;\n    z-index: 2147483000;\n    display: flex;\n    flex-direction: column;\n    gap: 8px;\n    max-width: min(320px, calc(100vw - 24px));\n    font-size: 14px;\n    line-height: 20px;\n    color: var(--ce-text-primary);\n    /* Only the visible boxes take clicks, not the gaps between them */\n    pointer-events: none;\n}\n\n.ce-control > * {\n    pointer-events: auto;\n}\n\n.ce-control-bottom-left {\n    align-items: flex-start;\n}\n\n.ce-control-bottom-right {\n    align-items: flex-end;\n}\n\n.ce-panel,\n.ce-status {\n    background-color: var(--ce-menu-surface);\n    border: 1px solid var(--ce-menu-border);\n    box-shadow: 0 4px 16px rgb(0 0 0 / 14%);\n}\n\n/* Added 2026-12-26: an in-flow row, never an overlay on sidebar content. */\n.ce-sidebar-entry {\n    flex-shrink: 0;\n    padding: 4px 8px;\n    color: var(--ce-text-primary);\n    font: 14px/20px system-ui, sans-serif;\n}\n\n.ce-sidebar-button {\n    display: flex;\n    align-items: center;\n    gap: 10px;\n    width: 100%;\n    min-height: 40px;\n    padding: 8px 10px;\n    border-radius: 8px;\n    text-align: start;\n}\n\n.ce-sidebar-button:hover {\n    background-color: var(--ce-hover);\n}\n\n.ce-sidebar-button:focus-visible {\n    outline: 2px solid var(--ce-accent);\n    outline-offset: -2px;\n}\n\n.ce-panel {\n    display: flex;\n    flex-direction: column;\n    gap: 2px;\n    width: 250px;\n    max-height: calc(100vh - 100px);\n    overflow-y: auto;\n    padding: 8px;\n    border-radius: 12px;\n}\n\n.ce-export-menu {\n    max-width: 340px;\n    padding: 16px;\n}\n\n.ce-export-menu .ce-panel {\n    width: 100%;\n    min-height: 0;\n    border: 0;\n    box-shadow: none;\n}\n\n.ce-export-menu .ce-status {\n    width: 100%;\n    flex-shrink: 0;\n    margin-bottom: 8px;\n}\n\n.ce-panel-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    padding: 0 0 4px 8px;\n    font-size: 12px;\n    color: var(--ce-text-secondary);\n}\n\n.ce-panel-item {\n    display: flex;\n    align-items: center;\n    flex-shrink: 0;\n    gap: 8px;\n    min-height: 34px;\n    padding: 6px 8px;\n    border-radius: 8px;\n    text-align: start;\n}\n\n.ce-panel-item:not(:disabled):hover {\n    background-color: var(--ce-hover);\n}\n\n.ce-panel-item:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.ce-panel-primary,\n.ce-panel-primary:not(:disabled):hover {\n    background-color: #18794e;\n    color: #ffffff;\n    font-weight: 600;\n}\n\n.ce-panel-primary:not(:disabled):hover {\n    background-color: #11633f;\n}\n\n.ce-panel-more {\n    display: flex;\n    flex-direction: column;\n    margin-inline-start: 12px;\n    border-inline-start: 1px solid var(--ce-border);\n    padding-inline-start: 4px;\n}\n\n.ce-panel-caret {\n    margin-inline-start: auto;\n}\n\n.ce-control :is(button):focus-visible {\n    outline: 2px solid var(--ce-accent);\n    outline-offset: 1px;\n}\n\n.ce-status {\n    display: flex;\n    align-items: flex-start;\n    gap: 8px;\n    width: 300px;\n    padding: 10px 12px;\n    border-radius: 10px;\n    border-inline-start-width: 4px;\n}\n\n.ce-status-text {\n    flex: 1;\n    min-width: 0;\n    overflow-wrap: anywhere;\n}\n\n.ce-status-success {\n    border-inline-start-color: #30a46c;\n}\n\n.ce-status-partial {\n    border-inline-start-color: #f5a623;\n}\n\n.ce-status-error {\n    border-inline-start-color: var(--ce-danger);\n}\n\n.ce-status-warnings {\n    max-height: 160px;\n    margin-top: 4px;\n    overflow-y: auto;\n    font-size: 12px;\n    line-height: 16px;\n    color: var(--ce-text-secondary);\n}\n");
 	var PRIMARY = {
 		json: {
 			label: "JSON",
@@ -25571,143 +25376,111 @@ ${p}
 			]
 		});
 	}
-	function usePlacement(position, visible) {
-		const triggerRef = _$2(null);
-		const [placement, setPlacement] = h(null);
-		y(() => {
-			if (!visible) return;
-			let current = null;
-			const update = () => {
-				const host = getHost();
-				const trigger = triggerRef.current;
-				if (!host || !trigger || document.hidden) return;
-				const next = findPlacement(host, {
-					width: Math.min(trigger.offsetWidth, 110),
-					height: Math.min(trigger.offsetHeight, 36)
-				}, position, current);
-				if (next.side === current?.side && next.bottom === current.bottom) return;
-				current = next;
-				setPlacement(next);
-			};
-			update();
-			const timer = setInterval(update, 1e3);
-			window.addEventListener("resize", update);
-			return () => {
-				clearInterval(timer);
-				window.removeEventListener("resize", update);
-			};
-		}, [position, visible]);
-		const { side, bottom } = placement ?? {
-			side: 12,
-			bottom: 12
-		};
-		return {
-			triggerRef,
-			style: position === "bottom-left" ? {
-				left: side,
-				bottom
-			} : {
-				right: side,
-				bottom
-			}
-		};
-	}
 	function ExportControl({ handle }) {
-		const { controlVisible, controlExpanded, controlPosition, primaryFormat } = useSettings();
+		const { controlVisible, controlPosition, primaryFormat } = useSettings();
+		const [panelOpen, setPanelOpen] = h(false);
 		const [moreOpen, setMoreOpen] = h(false);
 		const [bulkOpen, setBulkOpen] = h(false);
 		const [settingsOpen, setSettingsOpen] = h(false);
 		const { status, run, cancel, dismiss } = useExport();
-		const { triggerRef, style } = usePlacement(controlPosition, controlVisible);
 		p(() => {
-			if (handle) handle.openSettings = () => setSettingsOpen(true);
+			if (handle) {
+				handle.openSettings = () => setSettingsOpen(true);
+				handle.openExport = () => setPanelOpen(true);
+			}
 		}, [handle]);
 		const primary = PRIMARY[primaryFormat];
 		const busy = status?.kind === "busy";
 		return o(k$1, { children: [
-			(controlVisible || status) && o("div", {
+			controlVisible && o(SidebarEntry, { onOpen: () => setPanelOpen(true) }),
+			status && !panelOpen && o("div", {
 				className: `ce-control ce-control-${controlPosition}`,
-				style,
+				style: {
+					bottom: 12,
+					[controlPosition === "bottom-left" ? "left" : "right"]: 12
+				},
+				children: o(StatusBox, {
+					status,
+					onCancel: cancel,
+					onDismiss: dismiss
+				})
+			}),
+			o(Dialog, {
+				open: panelOpen,
+				onOpenChange: setPanelOpen,
+				title: t$1("Export"),
+				className: "ce-export-menu",
 				children: [status && o(StatusBox, {
 					status,
 					onCancel: cancel,
 					onDismiss: dismiss
-				}), controlVisible && o("div", {
-					ref: triggerRef,
-					className: "ce-control-box",
-					"data-state": controlExpanded ? "expanded" : "collapsed",
-					children: [!controlExpanded && o("button", {
-						type: "button",
-						className: "ce-control-toggle",
-						"aria-expanded": "false",
-						"aria-label": t$1("Expand"),
-						title: t$1("Expand"),
-						onClick: () => updateSettings({ controlExpanded: true }),
-						children: [busy ? o(IconLoading, { className: "ce-icon" }) : o(IconArrowRightFromBracket, {}), o("span", { children: t$1("Export") })]
-					}), controlExpanded && o("div", {
-						className: "ce-panel",
-						role: "group",
-						"aria-label": t$1("Export"),
-						children: [
-							o("div", {
-								className: "ce-panel-header",
-								children: [o("span", { children: "ChatGPT Exporter" }), o("button", {
-									type: "button",
-									className: "ce-icon-button",
-									"aria-expanded": "true",
-									"aria-label": t$1("Collapse"),
-									title: t$1("Collapse"),
-									onClick: () => updateSettings({ controlExpanded: false }),
-									children: "▾"
-								})]
-							}),
-							o("button", {
+				}), o("div", {
+					className: "ce-panel",
+					role: "group",
+					"aria-label": t$1("Export"),
+					children: [
+						o("div", {
+							className: "ce-panel-header",
+							children: [o("span", { children: "ChatGPT Exporter" }), o("button", {
 								type: "button",
-								className: "ce-panel-item ce-panel-primary",
-								disabled: busy,
-								onClick: () => run(primary.action),
-								children: [o(IconArrowRightFromBracket, {}), t$1("Export As", { format: primary.label })]
-							}),
-							o("button", {
-								type: "button",
-								className: "ce-panel-item",
-								onClick: () => setBulkOpen(true),
-								children: [o(IconZip, {}), t$1("Bulk Export")]
-							}),
-							o("button", {
-								type: "button",
-								className: "ce-panel-item",
-								"aria-label": t$1("More Formats"),
-								"aria-expanded": moreOpen,
-								onClick: () => setMoreOpen((open) => !open),
-								children: [
-									o(FileCode, {}),
-									t$1("More Formats"),
-									o("span", {
-										className: "ce-panel-caret",
-										"aria-hidden": "true",
-										children: moreOpen ? "▴" : "▾"
-									})
-								]
-							}),
-							moreOpen && o("div", {
-								className: "ce-panel-more",
-								children: MORE_FORMATS.map(({ label, icon: Icon, action, needsPage }) => o("button", {
-									type: "button",
-									className: "ce-panel-item",
-									disabled: busy || needsPage && isDotPage(),
-									onClick: () => run(action),
-									children: [o(Icon, {}), label]
-								}, label))
-							}),
-							o("button", {
+								className: "ce-icon-button",
+								"aria-label": t$1("Close"),
+								onClick: () => setPanelOpen(false),
+								children: o(IconCross, {})
+							})]
+						}),
+						o("button", {
+							type: "button",
+							className: "ce-panel-item ce-panel-primary",
+							disabled: busy,
+							onClick: () => run(primary.action),
+							children: [o(IconArrowRightFromBracket, {}), t$1("Export As", { format: primary.label })]
+						}),
+						o("button", {
+							type: "button",
+							className: "ce-panel-item",
+							onClick: () => {
+								setPanelOpen(false);
+								setBulkOpen(true);
+							},
+							children: [o(IconZip, {}), t$1("Bulk Export")]
+						}),
+						o("button", {
+							type: "button",
+							className: "ce-panel-item",
+							"aria-label": t$1("More Formats"),
+							"aria-expanded": moreOpen,
+							onClick: () => setMoreOpen((open) => !open),
+							children: [
+								o(FileCode, {}),
+								t$1("More Formats"),
+								o("span", {
+									className: "ce-panel-caret",
+									"aria-hidden": "true",
+									children: moreOpen ? "▴" : "▾"
+								})
+							]
+						}),
+						moreOpen && o("div", {
+							className: "ce-panel-more",
+							children: MORE_FORMATS.map(({ label, icon: Icon, action, needsPage }) => o("button", {
 								type: "button",
 								className: "ce-panel-item",
-								onClick: () => setSettingsOpen(true),
-								children: [o(IconSetting, {}), t$1("Settings")]
-							})
-						]
-					})]
+								disabled: busy || needsPage && isDotPage(),
+								onClick: () => run(action),
+								children: [o(Icon, {}), label]
+							}, label))
+						}),
+						o("button", {
+							type: "button",
+							className: "ce-panel-item",
+							onClick: () => {
+								setPanelOpen(false);
+								setSettingsOpen(true);
+							},
+							children: [o(IconSetting, {}), t$1("Settings")]
+						})
+					]
 				})]
 			}),
 			o(SettingDialog, {
@@ -25735,7 +25508,10 @@ ${p}
 			const styleEl = document.createElement("style");
 			styleEl.id = "sentinel-css";
 			document.head.append(styleEl);
-			const handle = { openSettings: () => {} };
+			const handle = {
+				openSettings: () => {},
+				openExport: () => {}
+			};
 			keepMounted(host, applyTimeFormat);
 			D$1(o(ExportControl, { handle }), host);
 			subscribeSettings(applyTimeFormat);
@@ -25746,6 +25522,7 @@ ${p}
 	}
 	function registerMenuCommands(handle) {
 		if (typeof _GM_registerMenuCommand !== "function") return;
+		_GM_registerMenuCommand("Open exporter", () => handle.openExport());
 		_GM_registerMenuCommand("Exporter settings", () => handle.openSettings());
 		_GM_registerMenuCommand("Show or hide the export control", () => {
 			updateSettings({ controlVisible: !getSettings().controlVisible });

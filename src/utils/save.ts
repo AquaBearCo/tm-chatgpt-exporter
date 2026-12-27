@@ -1,4 +1,4 @@
-import { assertFolderAvailable, saveToFolder } from '../folder/download'
+import { FolderError, assertFolderAvailable, saveToFolder } from '../folder/download'
 import { getSettings } from '../settings/store'
 import { downloadFile } from './download'
 
@@ -10,10 +10,11 @@ export interface SavedFile {
     inFolder: boolean
 }
 
-export async function save(name: string, type: string, content: string | Blob, signal?: AbortSignal): Promise<SavedFile> {
-    if (getSettings().destination === 'folder') {
+export async function save(name: string, type: string, content: string | Blob, signal?: AbortSignal, requireFolder = false): Promise<SavedFile> {
+    if (requireFolder || getSettings().destination === 'folder') {
         const path = await saveToFolder(name, content instanceof Blob ? content : new Blob([content], { type }), signal)
         if (path) return { path, inFolder: true }
+        if (requireFolder) throw new FolderError('Tampermonkey did not allow this archive type in the export folder.', true)
         // Tampermonkey's list of allowed types lacks .md and .html
     }
     downloadFile(name, type, content)

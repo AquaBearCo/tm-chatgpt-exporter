@@ -94,7 +94,7 @@ export async function exportAllToArchive({
                 exportedAt,
             }
             if (target.kind === 'files') {
-                await saveArchive(archive, ext => getFileNameWithFormat(format, ext, values))
+                await saveArchive(archive, ext => getFileNameWithFormat(format, ext, values), { signal, requireFolder: true })
             }
             else {
                 let folder = ensureUniqueFileName(getFileNameWithFormat(format, 'dir', { ...values, maxLength: MAX_FOLDER_NAME }).replace(/\.dir$/, ''), usedNames, '')

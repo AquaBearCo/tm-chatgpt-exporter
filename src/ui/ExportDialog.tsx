@@ -1,36 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { ChangeEvent } from 'preact/compat'
 import { t } from '../messages'
-import { PROJECT_CONVERSATION_PAGE_SIZE, RateLimitError, archiveConversation, deleteConversation, fetchConversation, fetchConversationListPage, fetchConversationsPage, fetchHiddenProjectConversations, fetchProjects, probeApi, withImageAssets } from '../api'
+import { PROJECT_CONVERSATION_PAGE_SIZE, RateLimitError, archiveConversation, deleteConversation, fetchConversation, fetchConversationListPage, fetchConversationsPage, fetchHiddenProjectConversations, fetchProjects, probeApi } from '../api'
 import { exportAllToArchive } from '../archive/batch'
 import { buildArchive } from '../archive/build'
 import { LIST_PAGE_SIZE } from '../constants'
-import { exportAllToHtml } from '../exporter/html'
-import { exportAllToOfficialJson, exportAllToTavern } from '../exporter/json'
-import { exportAllToMarkdown } from '../exporter/markdown'
 import { refreshConversationList } from '../utils/conversationList'
 import { getSettings, updateSettings } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
 import { filterByExportStatus, markExported, toMs, updateFailedExports } from '../utils/exportHistory'
-import { canSaveToFolder, createFolderExportSession, formatExportError, pickExportFolder, withChatId } from '../utils/exportTarget'
+import { formatExportError } from '../utils/exportTarget'
 import { collectConversations } from '../utils/importFiles'
 import { RequestQueue } from '../utils/queue'
-import { assertCanSave, saveFile } from '../utils/save'
-import { FOLDER_LABEL } from '../folder/download'
+import { saveFile } from '../utils/save'
+import { FOLDER_LABEL, assertFolderAvailable } from '../folder/download'
 import { readFolder } from '../folder/read'
 import { getSavedRecord, replaceSavedRecord } from '../folder/record'
 import { countSavedStates, filterBySavedState, needsSync, savedStateOf } from '../folder/saved'
 import { isPastSince, isSince, sinceToMs } from '../folder/since'
 import { listAllConversations } from '../folder/sync'
-import { sleep, timestamp } from '../utils/utils'
+import { timestamp } from '../utils/utils'
+import { batchPauseMs, waitBetweenBatches } from '../utils/bulkPacing'
 import type { ApiConversationItem, ApiConversationWithId, ApiProjectInfo, ConversationListPage, HiddenProjectScan, ProjectConversationList, SkippedFile } from '../api'
 import type { DownloadCache } from '../archive/assets'
 import type { ConversationArchive } from '../archive/build'
-import type { ArchiveBatchContext } from '../archive/batch'
 import type { SavedRecord } from '../folder/record'
-import type { PrimaryFormat } from '../settings/schema'
 import type { ExportStatus } from '../utils/exportHistory'
-import type { BatchExportResult, ExportFailure, ExportTarget } from '../utils/exportTarget'
+import type { BatchExportResult, ExportFailure } from '../utils/exportTarget'
 import type { FC } from '../type'
 import { CheckBox } from './CheckBox'
 import { Dialog } from './Dialog'
@@ -41,13 +37,6 @@ import { IconCross, IconLoading, IconUpload } from './Icons'
  * Lets the parent gate ESC / outside-click dismissal without lifting state.
  */
 const exportingRef = { current: false }
-
-/**
- * Raw conversations fetched by batch exports, kept for the page lifetime so
- * exporting the same selection again (e.g. in another format) skips the API.
- * An entry is reused only while the list's `update_time` still matches.
- */
-const conversationCache = new Map<string, { updateTime: ApiConversationItem['update_time'], conversation: ApiConversationWithId }>()
 
 /**
  * The main conversation list from the last load, shown right away when the
@@ -492,17 +481,7 @@ interface FetchedConversation {
     archive?: ConversationArchive
 }
 
-interface BulkFormat {
-    /** Also the key of the export history. Do not rename: it keeps the original script's records. */
-    key: string
-    label: string
-    export: (context: ArchiveBatchContext) => Promise<BatchExportResult>
-    /** Can write into a folder */
-    folder: boolean
-    /** Needs the images inside the conversation */
-    images: boolean
-}
-
+/** Keep the existing per-format history key. */
 const JSON_ARCHIVE = 'JSON (ZIP)'
 
 /** ChatGPT opened on this day, so no chat is older */
@@ -510,16 +489,6 @@ const FIRST_DAY = '2022-11-30'
 
 /** Why a request was stopped, when the dialog was closed */
 const CLOSED = new Error('The dialog was closed')
-
-const BULK_FORMATS: BulkFormat[] = [
-    { key: JSON_ARCHIVE, label: 'JSON archive (ZIP)', export: exportAllToArchive, folder: true, images: false },
-    { key: 'Markdown', label: 'Markdown', export: exportAllToMarkdown, folder: true, images: true },
-    { key: 'HTML', label: 'HTML', export: exportAllToHtml, folder: true, images: true },
-    { key: 'JSON', label: 'OpenAI official JSON', export: exportAllToOfficialJson, folder: false, images: false },
-    { key: 'TavernAI JSONL (ZIP)', label: 'TavernAI JSONL (ZIP)', export: exportAllToTavern, folder: true, images: false },
-]
-
-const PRIMARY_KEYS: Record<PrimaryFormat, string> = { json: JSON_ARCHIVE, markdown: 'Markdown', html: 'HTML' }
 
 interface ExportStats {
     total: number
@@ -541,7 +510,7 @@ interface DialogContentProps {
 }
 
 const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
-    const { listLimit: exportAllLimit, batchSize, saveToFolder, destination, syncSince } = useSettings()
+    const { listLimit: exportAllLimit, batchSize, maxChats, batchWaitSeconds, batchJitterSeconds, syncSince } = useSettings()
 
     const fileInputRef = useRef<HTMLInputElement>(null)
     const [exportSource, setExportSource] = useState<ExportSource>('API')
@@ -571,16 +540,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     const [reading, setReading] = useState(false)
 
     const [selected, setSelected] = useState<ApiConversationItem[]>([])
-    const [exportType, setExportType] = useState(() => PRIMARY_KEYS[getSettings().primaryFormat])
-    const folderSupported = useMemo(() => canSaveToFolder(), [])
-    const toExportFolder = destination === 'folder'
     const since = sinceToMs(syncSince)
-    /** JSON archives in the export folder are compared with the list */
-    const tracked = toExportFolder && exportType === JSON_ARCHIVE
-    const folderAvailable = !toExportFolder && folderSupported && !!BULK_FORMATS.find(o => o.key === exportType)?.folder
-    const toFolder = folderAvailable && saveToFolder
-    // Picked when Export is clicked, read by every batch of that export
-    const targetRef = useRef<ExportTarget>({ kind: 'zip' })
     // A list error leaves the loaded part exportable.
     const disabled = processing || syncing || reading || selected.length === 0
 
@@ -615,10 +575,10 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     const totalBatchesRef = useRef(0)
     /** Set to true when the user clicks Cancel — prevents the 'done' handler from starting the next batch */
     const cancelledRef = useRef(false)
-    /** Images that Markdown and HTML could not load, by conversation */
-    const imageFailuresRef = useRef(new Map<string, SkippedFile[]>())
     /** The start of the export, in every file name and manifest of it */
     const exportedAtRef = useRef(new Date())
+    /** Lifetime of the entire export, including waits and saves. */
+    const exportControllerRef = useRef(new AbortController())
     /** Stops the requests of the queue on Cancel */
     const fetchControllerRef = useRef(new AbortController())
     /** Set while a batch is being saved. Cancel then stops after the conversation at hand. */
@@ -695,38 +655,23 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         fetchControllerRef.current = new AbortController()
         const { signal } = fetchControllerRef.current
         const settings = getSettings()
-        const bulkFormat = BULK_FORMATS.find(o => o.key === exportType)
         chunk.forEach((item) => {
-            const { id, title, update_time } = item
-            const entry = conversationCache.get(id)
-            const cached = entry && entry.updateTime === update_time ? entry.conversation : undefined
+            const { id, title } = item
             // Both outlive a retry, so it continues where a rate limit stopped it
-            let conversation = cached
+            let conversation: ApiConversationWithId | undefined
             const files: DownloadCache = new Map()
             requestQueue.add({
                 id,
                 name: title,
-                cached: !!cached,
                 request: async () => {
-                    if (!conversation) {
-                        conversation = await fetchConversation(id, signal)
-                        // A sync can go through thousands, too many to keep
-                        if (targetRef.current.kind !== 'files') conversationCache.set(id, { updateTime: update_time, conversation })
-                    }
-                    if (exportType === JSON_ARCHIVE) {
-                        const archive = await buildArchive(conversation, { settings, signal, cache: files, exportedAt: exportedAtRef.current, listEntry: item })
-                        return { conversation, archive }
-                    }
-                    if (!bulkFormat?.images || (settings.imageMode === 'omit' && exportType === 'Markdown')) return { conversation }
-                    const skipped: SkippedFile[] = []
-                    const prepared = await withImageAssets(conversation, skipped)
-                    if (skipped.length > 0) imageFailuresRef.current.set(id, skipped)
-                    return { conversation: prepared }
+                    conversation ??= await fetchConversation(id, signal)
+                    const archive = await buildArchive(conversation, { settings, signal, cache: files, exportedAt: exportedAtRef.current, listEntry: item })
+                    return { conversation, archive }
                 },
             })
         })
         requestQueue.start()
-    }, [requestQueue, exportType])
+    }, [requestQueue])
 
     useEffect(() => {
         const off = requestQueue.on('progress', (prog) => {
@@ -765,22 +710,20 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         const stats = exportStatsRef.current
         stats.failed.push(...fetchFailures)
         const conversations = results.map(({ conversation }) => conversation)
-        const bulkFormat = BULK_FORMATS.find(o => o.key === exportType)
         let result: BatchExportResult = { succeeded: [], failed: [] }
-        if (bulkFormat && conversations.length > 0) {
-            const target = targetRef.current
+        if (conversations.length > 0) {
             const { filenameFormat, metadata, metadataFields } = getSettings()
             const controller = saveControllerRef.current = new AbortController()
             const onStatus = (note: string) => setProgress(previous => ({ ...previous, note }))
             onStatus(t('Status Writing Batch', { n: conversations.length }))
             try {
-                result = await bulkFormat.export({
-                    format: target.kind === 'folder' ? withChatId(filenameFormat) : filenameFormat,
+                result = await exportAllToArchive({
+                    format: filenameFormat,
                     conversations,
                     metaList: metadata ? metadataFields : [],
                     projectName: selectedProject?.display.name,
                     partInfo: { part: partIndex, total: totalParts },
-                    target,
+                    target: { kind: 'files' },
                     exportedAt: exportedAtRef.current,
                     signal: controller.signal,
                     onStatus,
@@ -807,12 +750,6 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         // An export with something missing counts as partial, and stays "not exported" in the history
         const skippedFiles = [...result.skippedFiles ?? []]
         const partialIds = new Set(result.partialIds)
-        for (const { id } of result.succeeded) {
-            const failures = imageFailuresRef.current.get(id)
-            if (!failures) continue
-            skippedFiles.push(...failures)
-            partialIds.add(id)
-        }
         const complete = result.succeeded.filter(({ id }) => !partialIds.has(id))
         const partial = result.succeeded.filter(({ id }) => partialIds.has(id))
         stats.succeeded += complete.length
@@ -823,9 +760,9 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         try {
             // The list and the conversation can disagree on the time of the last change. Keep the later one.
             const listed = new Map(requested.map(item => [item.id, item.update_time]))
-            markExported(exportType, complete)
-            markExported(exportType, complete.map(({ id }) => ({ id, update_time: listed.get(id) })))
-            updateFailedExports(exportType, [...partial, ...result.failed, ...fetchFailures].map(({ id }) => id), complete.map(({ id }) => id))
+            markExported(JSON_ARCHIVE, complete)
+            markExported(JSON_ARCHIVE, complete.map(({ id }) => ({ id, update_time: listed.get(id) })))
+            updateFailedExports(JSON_ARCHIVE, [...partial, ...result.failed, ...fetchFailures].map(({ id }) => id), complete.map(({ id }) => id))
         }
         catch (err) {
             console.error('[Exporter] Could not update the export history:', err)
@@ -833,7 +770,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
 
         if (result.abortedByFatalError) stats.abortedReason = result.abortedByFatalError
         return !result.abortedByFatalError
-    }, [exportType, exportSource, selectedProject])
+    }, [exportSource, selectedProject])
 
     /** Ends the export, whether it finished, stopped on an error or was cancelled, and shows the report */
     const finishExport = useCallback((cancelled = false) => {
@@ -843,7 +780,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         const report: ExportReport = {
             ...structuredClone(exportStatsRef.current),
             cancelled,
-            format: exportType,
+            format: JSON_ARCHIVE,
             completedAt: new Date().toISOString(),
         }
         setExportReport(report)
@@ -851,23 +788,34 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         if (report.failed.length > 0 || report.partial.length > 0 || report.abortedReason) {
             console.warn('[Exporter] Export finished with issues:', report)
         }
-    }, [exportType])
+    }, [])
+
+    const pauseBetweenBatches = useCallback(async () => {
+        const { batchWaitSeconds, batchJitterSeconds } = getSettings()
+        const milliseconds = batchPauseMs(batchWaitSeconds, batchJitterSeconds)
+        const seconds = Math.ceil(milliseconds / 100) / 10
+        setProgress(previous => ({ ...previous, currentStatus: '', currentName: '', note: t('Batch Waiting', { n: seconds }) }))
+        return waitBetweenBatches(milliseconds, exportControllerRef.current.signal)
+    }, [])
 
     useEffect(() => {
         const off = requestQueue.on('done', async (results) => {
+            const signal = exportControllerRef.current.signal
             const batchIdx = batchIndexRef.current
             const totalBatches = totalBatchesRef.current
             const fetchFailures = requestQueue.getSkipped().map(({ id, name, reason }) => ({ id: id ?? '', title: name || 'Untitled', reason }))
 
             // After a cancel this saves what was fetched before it
             const canGoOn = await saveBatch(results, batchIdx + 1, totalBatches, pendingBatchesRef.current[batchIdx] ?? [], fetchFailures)
+            if (signal.reason === CLOSED) return
             if (!canGoOn || cancelledRef.current || batchIdx + 1 >= totalBatches) {
                 finishExport(cancelledRef.current)
                 return
             }
 
-            await sleep(400)
-            if (cancelledRef.current) {
+            const waited = await pauseBetweenBatches()
+            if (signal.reason === CLOSED) return
+            if (!waited || cancelledRef.current) {
                 finishExport(true)
                 return
             }
@@ -875,7 +823,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             startApiBatch(pendingBatchesRef.current[batchIndexRef.current])
         })
         return () => off()
-    }, [requestQueue, saveBatch, startApiBatch, finishExport])
+    }, [requestQueue, saveBatch, startApiBatch, finishExport, pauseBetweenBatches])
 
     // The request running at cancel time can still go through, so the list
     // on screen may be out of date. Load it again.
@@ -923,6 +871,7 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
 
     const cancelExport = useCallback(() => {
         cancelledRef.current = true
+        exportControllerRef.current.abort()
         saveControllerRef.current?.abort()
         fetchControllerRef.current.abort()
         requestQueue.stop()
@@ -933,8 +882,8 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     /** Resets everything that belongs to one export and splits it into batches */
     const beginExport = useCallback(<T extends ApiConversationItem>(items: T[]): T[][] => {
         cancelledRef.current = false
+        exportControllerRef.current = new AbortController()
         exportedAtRef.current = new Date()
-        imageFailuresRef.current.clear()
         exportStatsRef.current = emptyStats(items.length)
         const chunks = chunkArray(items, batchSize)
         pendingBatchesRef.current = chunks
@@ -962,24 +911,26 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
     const exportAllFromLocal = useCallback(async (items: ApiConversationItem[]) => {
         const ids = new Set(items.map(({ id }) => id))
         const chunks = beginExport(localConversations.filter(({ id }) => ids.has(id)))
+        const signal = exportControllerRef.current.signal
         let completed = 0
         for (let i = 0; i < chunks.length && !cancelledRef.current; i++) {
             const canGoOn = await saveBatch(chunks[i].map(conversation => ({ conversation })), i + 1, chunks.length, chunks[i])
+            if (signal.reason === CLOSED) return
             completed += chunks[i].length
             const done = completed
             setProgress(previous => ({ ...previous, completed: done, batchIndex: i, currentName: '', note: '' }))
             if (!canGoOn) break
-            if (i < chunks.length - 1) await sleep(400)
+            if (i < chunks.length - 1 && !cancelledRef.current && !(await pauseBetweenBatches())) break
         }
-        finishExport(cancelledRef.current)
-    }, [localConversations, beginExport, saveBatch, finishExport])
+        if (signal.reason !== CLOSED) finishExport(cancelledRef.current)
+    }, [localConversations, beginExport, saveBatch, finishExport, pauseBetweenBatches])
 
     const exportAll = useCallback(async (list: ApiConversationItem[]) => {
-        const items = dedupeById(list)
+        const items = dedupeById(list).slice(0, maxChats || undefined)
         if (processing || startingRef.current || items.length === 0) return
         startingRef.current = true
         try {
-            await assertCanSave()
+            assertFolderAvailable()
         }
         catch (err) {
             setFolderError(formatExportError(err))
@@ -989,24 +940,9 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
             startingRef.current = false
         }
         setFolderError('')
-        targetRef.current = { kind: tracked ? 'files' : 'zip' }
-        if (toFolder) {
-            // The picker needs the click, so it opens before anything is fetched
-            let directory: FileSystemDirectoryHandle | null
-            try {
-                directory = await pickExportFolder()
-            }
-            catch (err) {
-                console.error('Folder picker failed:', err)
-                alert(t('Export Failed', { error: err instanceof Error ? err.message : String(err) }))
-                return
-            }
-            if (!directory) return
-            targetRef.current = { kind: 'folder', directory, session: createFolderExportSession() }
-        }
         if (exportSource === 'API') exportAllFromApi(items)
         else await exportAllFromLocal(items)
-    }, [processing, tracked, toFolder, exportSource, exportAllFromApi, exportAllFromLocal])
+    }, [processing, exportSource, exportAllFromApi, exportAllFromLocal, maxChats])
 
     /** Lists every chat, compares the list with the folder and exports the difference */
     const sync = useCallback(async () => {
@@ -1096,6 +1032,9 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         const genRef = fetchGenRef
         return () => {
             exportingRef.current = false
+            cancelledRef.current = true
+            exportControllerRef.current.abort(CLOSED)
+            saveControllerRef.current?.abort(CLOSED)
             genRef.current++
             listAbortRef.current?.abort(CLOSED)
             fetchControllerRef.current.abort()
@@ -1267,7 +1206,8 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
         }
     }, [apiConversations, exportAllLimit, since, hasMore, hasMoreHidden, loadHiddenProjects])
 
-    const totalBatches = Math.ceil(selected.length / batchSize) || 1
+    const runCount = Math.min(dedupeById(selected).length, maxChats || Infinity)
+    const eligibleCount = needsSync(dedupeById(conversations), savedRecord).length
 
     // ── API health probe ──────────────────────────────────────────────────────
     type ProbeStatus = null | 'testing' | 'ok' | 'rate_limited' | 'error'
@@ -1362,28 +1302,24 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     )}
                 </div>
             )}
-            {toExportFolder && (
-                <div className="ce-sync">
-                    <span className={`ce-sync-text${folderError ? ' ce-sync-error' : ''}`} role={folderError ? 'alert' : 'status'}>
-                        {folderError || syncNote || (tracked
-                            ? t('Sync Summary', { folder: FOLDER_LABEL, ...countSavedStates(conversations, savedRecord) })
-                            : FOLDER_LABEL)}
-                    </span>
-                    {syncing && !processing && (
-                        <button className="ce-button ce-button-red" onClick={() => syncControllerRef.current?.abort()}>{t('Cancel')}</button>
-                    )}
-                    {tracked && !syncing && (
-                        <div className="ce-hstack">
-                            <button className="ce-button ce-button-neutral" disabled={processing || reading} title={t('Read Folder Description')} onClick={() => folderInputRef.current?.click()}>{t('Read Folder')}</button>
-                            {exportSource === 'API' && selectedProjectId === null && (
-                                <button className="ce-button ce-button-green" disabled={processing || reading} title={t('Sync Description')} onClick={sync}>{since ? t('Sync From', { date: syncSince }) : t('Sync')}</button>
-                            )}
-                        </div>
-                    )}
-                    {/* The types do not know this attribute, which every browser supports */}
-                    <input type="file" {...{ webkitdirectory: true }} multiple hidden ref={folderInputRef} onChange={onFolderPicked} />
-                </div>
-            )}
+            <div className="ce-sync">
+                <span className={`ce-sync-text${folderError ? ' ce-sync-error' : ''}`} role={folderError ? 'alert' : 'status'}>
+                    {folderError || syncNote || t('Sync Summary', { folder: FOLDER_LABEL, ...countSavedStates(conversations, savedRecord) })}
+                </span>
+                {syncing && !processing && (
+                    <button className="ce-button ce-button-red" onClick={() => syncControllerRef.current?.abort()}>{t('Cancel')}</button>
+                )}
+                {!syncing && (
+                    <div className="ce-hstack">
+                        <button className="ce-button ce-button-neutral" disabled={processing || reading} title={t('Read Folder Description')} onClick={() => folderInputRef.current?.click()}>{t('Read Folder')}</button>
+                        {exportSource === 'API' && selectedProjectId === null && (
+                            <button className="ce-button ce-button-green" disabled={processing || reading} title={t('Sync Description')} onClick={sync}>{since ? t('Sync From', { date: syncSince }) : t('Sync')}</button>
+                        )}
+                    </div>
+                )}
+                {/* The types do not know this attribute, which every browser supports */}
+                <input type="file" {...{ webkitdirectory: true }} multiple hidden ref={folderInputRef} onChange={onFolderPicked} />
+            </div>
             <ConversationSelect
                 conversations={conversations}
                 selected={selected}
@@ -1391,8 +1327,8 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                 disabled={processing || syncing || reading}
                 loading={loading}
                 error={error}
-                exportType={exportType}
-                savedRecord={tracked ? savedRecord : null}
+                exportType={JSON_ARCHIVE}
+                savedRecord={savedRecord}
             />
 
             {exportSource === 'API' && !loading && !processing && !syncing && (hasMore || hasMoreHidden) && (
@@ -1410,17 +1346,54 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                 </div>
             )}
 
+            <fieldset className="ce-bulk-controls" disabled={processing || syncing || reading}>
+                <legend>{t('Bulk Run Controls')}</legend>
+                <label>
+                    {t('Max chats per run')}
+                    <select className="ce-select" aria-label={t('Max chats per run')} value={String(maxChats)} onChange={e => updateSettings({ maxChats: Number(e.currentTarget.value) })}>
+                        {[20, 50, 100, 0].map(size => <option key={size} value={String(size)}>{size || 'All'}</option>)}
+                    </select>
+                </label>
+                <label>
+                    {t('Chats per batch')}
+                    <select className="ce-select" aria-label={t('Chats per batch')} value={String(batchSize)} onChange={e => updateSettings({ batchSize: Number(e.currentTarget.value) })}>
+                        {[...new Set([batchSize, ...Array.from({ length: 10 }, (_, i) => (i + 1) * 10)])].sort((a, b) => a - b).map(size => <option key={size} value={String(size)}>{size}</option>)}
+                    </select>
+                </label>
+                <label>
+                    {t('Wait between batches (seconds)')}
+                    <input
+                        className="ce-date"
+                        aria-label={t('Wait between batches (seconds)')}
+                        type="number"
+                        min="0"
+                        max="3600"
+                        step="any"
+                        value={batchWaitSeconds}
+                        onInput={({ currentTarget: input }) => { if (input.value !== '' && input.validity.valid) updateSettings({ batchWaitSeconds: input.valueAsNumber }) }}
+                    />
+                </label>
+                <label>
+                    {t('Additive jitter (seconds, 0 off)')}
+                    <input
+                        className="ce-date"
+                        aria-label={t('Additive jitter (seconds, 0 off)')}
+                        type="number"
+                        min="0"
+                        max="3600"
+                        step="any"
+                        value={batchJitterSeconds}
+                        onInput={({ currentTarget: input }) => { if (input.value !== '' && input.validity.valid) updateSettings({ batchJitterSeconds: input.valueAsNumber }) }}
+                    />
+                </label>
+                <p className="ce-run-counts" role="status">
+                    {t('Bulk Run Counts', { selected: dedupeById(selected).length, eligible: eligibleCount, run: runCount })}
+                    {` · ${t('Folder Record Count', { n: Object.keys(savedRecord).length })}`}
+                </p>
+                <p>{t('Bulk Pacing Hint')}</p>
+            </fieldset>
             <div className="ce-action-bar">
-                <select
-                    className="ce-select"
-                    disabled={processing || syncing}
-                    value={exportType}
-                    onChange={e => setExportType(e.currentTarget.value)}
-                >
-                    {BULK_FORMATS.map(({ key, label }) => (
-                        <option key={key} value={key}>{label}</option>
-                    ))}
-                </select>
+                <span>{t('Bulk Archive Output')}</span>
                 <div className="ce-action-buttons">
                     <button className="ce-button ce-button-red" disabled={disabled || loading || loadingMore || exportSource === 'Local'} onClick={archiveAll}>
                         {t('Archive')}
@@ -1433,45 +1406,16 @@ const DialogContent: FC<DialogContentProps> = ({ onClose }) => {
                     </button>
                 </div>
             </div>
-            {folderAvailable && (
-                <div className="ce-folder-option">
-                    <CheckBox
-                        label={t('Save to Folder')}
-                        checked={saveToFolder}
-                        disabled={processing}
-                        onCheckedChange={checked => updateSettings({ saveToFolder: checked })}
-                    />
-                    {/* Shown on hover and on focus, so a tap on touch screens opens it too */}
-                    <span className="ce-help">
-                        <button
-                            type="button"
-                            className="ce-help-trigger"
-                            aria-label={t('Save to Folder')}
-                            aria-describedby="ce-folder-option-help"
-                        >
-                            ?
-                        </button>
-                        <span id="ce-folder-option-help" role="tooltip" className="ce-help-tooltip">
-                            {t('Save to Folder Description')}
-                        </span>
-                    </span>
-                </div>
-            )}
-            {totalBatches > 1 && !processing && !toFolder && !tracked && (
-                <p className="ce-batch-note">
-                    {t('Batch Note', { n: totalBatches, size: batchSize })}
-                </p>
-            )}
             {processing && (
                 <>
-                    <div className="ce-progress-header">
+                    <div className="ce-progress-header" role="status">
                         <span className="ce-progress-name">
                             {progress.currentStatus === 'rate_limited'
                                 ? `⏳ ${t('Export Rate Limited Wait', { n: progress.rateLimitWaitSecs ?? '…' })}`
                                 : progress.note || progress.currentName}
                         </span>
                         <span className="ce-progress-count">
-                            {progress.totalBatches > 1 && targetRef.current.kind !== 'files'
+                            {progress.totalBatches > 1
                                 ? `${t('Batch progress', { current: progress.batchIndex + 1, total: progress.totalBatches })} \u00B7 ${progress.completed}/${progress.total}`
                                 : `${progress.completed}/${progress.total}`}
                         </span>

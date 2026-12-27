@@ -1,5 +1,6 @@
 /**
- * Everything the exporter renders lives in one element, next to <body>.
+ * The exporter UI and portals live in one element, next to <body>.
+ * Only the small SidebarEntry launcher has a separate owned in-flow root.
  * ChatGPT owns <body>: it rebuilds parts of it while navigating, and its
  * dialogs turn off pointer events there.
  */

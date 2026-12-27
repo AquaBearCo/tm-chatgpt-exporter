@@ -9,9 +9,9 @@ https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/Cha
 
 ## Install
 
-1. In Tampermonkey, turn off or delete every other ChatGPT Exporter, including earlier builds of this fork.
+1. Disable any other ChatGPT Exporter in Tampermonkey or Violentmonkey. Disable rather than delete while you still need that copy's settings or export history.
 2. Open the link above and press **Install**.
-3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
+3. Reload ChatGPT. Choose Export in the expanded sidebar just above the account row. If that row is not available, use Tampermonkey → Open exporter. The bottom of the settings shows which version is running.
 
 Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.3.1-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
@@ -53,7 +53,7 @@ The settings are imported on the next page load. The original's own values are n
 ## Use
 
 - **Export JSON** saves the open conversation.
-- **Bulk export** > **Sync all chats** goes through your whole chat list and saves every chat that is new or has changed since. Run it again whenever you like: what is saved already is not fetched again.
+- **Bulk export** > **Sync all chats** lists your chats and saves those that are new, changed, or incomplete. Bulk always uses the same per-chat archive format and export folder. Set **Max chats per run** separately from **Chats per batch**, and set the wait and optional jitter between saved batches. Rerun sync to pick up eligible chats left by a limit or cancellation.
 - **Go back to** in the bulk export sets the day where the list and the sync stop, instead of a number of chats. Set it to the day before your last official ChatGPT export if you keep that for the older chats. A chat counts by its last change, so an old one that you continued is included.
 - The list marks each chat as New, Changed, Saved or Incomplete. You can also select chats yourself and press **Export**.
 - **More formats** has Markdown, HTML, text, screenshot, OpenAI, TavernAI and Ooba formats.

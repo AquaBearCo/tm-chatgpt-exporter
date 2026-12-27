@@ -21,6 +21,13 @@ vi.mock('../src/utils/utils', async importOriginal => ({
     sleep: () => new Promise(resolve => setTimeout(resolve, 0)),
 }))
 
+// Timing is exercised with fake clocks in bulkPacing.test.ts. Keep long waits
+// real here to prove Cancel and unmount unblock the actual dialog promptly.
+vi.mock('../src/utils/bulkPacing', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/utils/bulkPacing')>()
+    return { ...original, waitBetweenBatches: (ms: number, signal: AbortSignal) => original.waitBetweenBatches(ms >= 60_000 ? ms : 0, signal) }
+})
+
 let downloads: ReturnType<typeof createDownloads>
 let host: HTMLDivElement
 /** Id → update time. `p…` chats are in a project that the main list leaves out. */
@@ -224,6 +231,147 @@ it('does not load anything when Tampermonkey cannot save into the folder', async
     await until(() => note().includes('GM_download is missing'))
     expect(fetched).toEqual([])
     expect(files()).toEqual([])
+})
+
+it('caps each sync after eligibility and keeps saved chats out of the next run', async () => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { maxChats: 20 } }))
+    for (let i = 0; i < 25; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
+    await openDialog()
+    await click('Sync all chats')
+    await until(() => report().includes('Export complete'))
+    expect(fetched).toHaveLength(20)
+    expect(files()).toHaveLength(20)
+    await openDialog()
+    await click('Sync all chats')
+    await until(() => report().includes('All 5 conversations'))
+    expect(fetched).toHaveLength(5)
+    expect(files()).toHaveLength(25)
+})
+
+it.each(['cancel', 'unmount'])('stops a between-batch wait on %s without fetching another batch', async (action) => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { batchSize: 10, batchWaitSeconds: 60 } }))
+    for (let i = 0; i < 21; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
+    await openDialog()
+    await click('Sync all chats')
+    await until(() => document.body.textContent?.includes('Waiting 60 s between batches'))
+    expect(files()).toHaveLength(10)
+    expect(fetched).toHaveLength(10)
+    if (action === 'cancel') {
+        await click('Cancel')
+        await until(() => report().includes('Export cancelled'))
+        expect(report()).toContain('Not exported: 11')
+    }
+    else {
+        await act(async () => render(null, host))
+    }
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(fetched).toHaveLength(10)
+})
+
+it('separates and persists batch, pause, jitter and per-run controls', async () => {
+    for (let i = 0; i < 25; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
+    await openDialog()
+    await until(() => note().includes('25 new'))
+    const control = (label: string) => document.body.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)!
+    expect(control('Chats per batch')?.value).toBe('20')
+    expect(control('Max chats per run')?.value).toBe('0')
+    expect(control('Wait between batches (seconds)')?.value).toBe('0.4')
+    expect(control('Additive jitter (seconds, 0 off)')?.value).toBe('0')
+    for (const [label, value] of [['Chats per batch', '10'], ['Max chats per run', '20'], ['Wait between batches (seconds)', '0'], ['Additive jitter (seconds, 0 off)', '0.1']]) {
+        const input = control(label)
+        input.value = value
+        await act(async () => input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })))
+    }
+    await openDialog()
+    await until(() => note().includes('25 new'))
+    expect(control('Chats per batch').value).toBe('10')
+    expect(control('Max chats per run').value).toBe('20')
+    expect(control('Wait between batches (seconds)').value).toBe('0')
+    expect(control('Additive jitter (seconds, 0 off)').value).toBe('0.1')
+    await act(async () => document.body.querySelector<HTMLInputElement>('.ce-select-toolbar input[type="checkbox"]')!.click())
+    expect(document.body.querySelector('.ce-run-counts')?.textContent).toContain('Selected: 25')
+    expect(document.body.querySelector('.ce-run-counts')?.textContent).toContain('Selection run: 20')
+    await click('Export')
+    await until(() => report().includes('All 20 conversations'))
+    expect(fetched).toHaveLength(20)
+})
+
+it('keeps bulk on one per-chat archive path regardless of the single-chat format or destination', async () => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { primaryFormat: 'markdown', destination: 'browser' } }))
+    chats.set('c1', '2026-01-01T00:00:00Z')
+    await openDialog()
+    expect(document.body.querySelector('.ce-action-bar select')).toBeNull()
+    await click('Sync all chats')
+    await until(() => report().includes('All 1 conversations'))
+    expect(files()).toHaveLength(1)
+    expect(JSON.parse(readFileSync(join(downloads.folder, files()[0]), 'utf8'))._archive.conversation.id).toBe('c1')
+})
+
+it('defaults to batches of 20 and waits only after a saved non-final batch', async () => {
+    for (let i = 0; i < 21; i++) chats.set(`c${i}`, '2026-01-01T00:00:00Z')
+    await openDialog()
+    const pacing = await import('../src/utils/bulkPacing')
+    const savedCounts: number[] = []
+    const wait = vi.spyOn(pacing, 'waitBetweenBatches').mockImplementation(async () => {
+        savedCounts.push(files().length)
+        return true
+    })
+    await click('Sync all chats')
+    await until(() => report().includes('All 21 conversations'))
+    expect(savedCounts).toEqual([20])
+    expect(wait).toHaveBeenCalledWith(400, expect.any(AbortSignal))
+    expect(fetched).toHaveLength(21)
+})
+
+it('applies the run cap after date filtering and saved-file eligibility', async () => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { syncSince: '2026-12-01', maxChats: 20 } }))
+    for (let i = 0; i < 25; i++) chats.set(`c${i}`, '2026-12-20T00:00:00Z')
+    for (let i = 0; i < 25; i++) chats.set(`old${i}`, '2026-01-01T00:00:00Z')
+    await openDialog()
+    await click('Sync from 2026-12-01')
+    await until(() => report().includes('All 20 conversations'))
+    expect(fetched).toHaveLength(20)
+    expect(fetched.some(id => id.startsWith('old'))).toBe(false)
+    await openDialog()
+    await click('Sync from 2026-12-01')
+    await until(() => report().includes('All 5 conversations'))
+    expect(fetched).toHaveLength(5)
+})
+
+it.each(['complete', 'cancel', 'unmount'])('paces imported local JSON after saving and can %s', async (action) => {
+    localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { batchSize: 10, maxChats: 20, batchWaitSeconds: action === 'complete' ? 0.4 : 60 } }))
+    await openDialog()
+    const input = document.body.querySelector<HTMLInputElement>('input[accept="application/json"]')!
+    const imported = Array.from({ length: 25 }, (_, i) => ({ id: `local${i}`, title: `Local ${i}`, update_time: 1, mapping: {} }))
+    Object.defineProperty(input, 'files', { value: [new File([JSON.stringify(imported)], 'conversations.json')], configurable: true })
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+    await until(() => document.body.querySelectorAll('.ce-select-list input').length === 25)
+    await act(async () => document.body.querySelector<HTMLInputElement>('.ce-select-toolbar input[type="checkbox"]')!.click())
+    const pacing = await import('../src/utils/bulkPacing')
+    const wait = vi.spyOn(pacing, 'waitBetweenBatches')
+    // Do not await the async click: a local export awaits its entire run.
+    await act(async () => {
+        button('Export')!.click()
+    })
+    if (action === 'complete') {
+        await until(() => report().includes('All 20 conversations'))
+        expect(files()).toHaveLength(20)
+        expect(wait).toHaveBeenCalledTimes(1)
+        expect(wait).toHaveBeenCalledWith(400, expect.any(AbortSignal))
+    }
+    else {
+        await until(() => document.body.textContent?.includes('Waiting 60 s between batches'))
+        expect(files()).toHaveLength(10)
+        if (action === 'cancel') {
+            await click('Cancel')
+            await until(() => report().includes('Export cancelled'))
+            expect(report()).toContain('Not exported: 10')
+        }
+        else await act(async () => render(null, host))
+        expect(wait.mock.calls[0][1].aborted).toBe(true)
+        expect(files()).toHaveLength(10)
+    }
+    expect(fetched).toEqual([])
 })
 
 const setSince = (syncSince: string) => localStorage.setItem('exporter:settings', JSON.stringify({ schemaVersion: 2, values: { syncSince } }))

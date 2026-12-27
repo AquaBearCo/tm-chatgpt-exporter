@@ -22,6 +22,7 @@ describe.each(['class', 'data-theme'])('ui colors with %s themes', (attribute) =
     it.each(['light', 'dark'])('renders the %s menu and dialogs', (theme) => {
         document.documentElement.setAttribute(attribute, theme)
         document.body.innerHTML = `
+            <div class="ce-root ce-sidebar-entry"><button class="ce-sidebar-button">Export</button></div>
             <div class="ce-control"><div class="ce-panel"></div></div>
             <div class="ce-root ce-dialog ce-dialog-plain">
                 <input class="ce-input">
@@ -31,6 +32,10 @@ describe.each(['class', 'data-theme'])('ui colors with %s themes', (attribute) =
             getComputedStyle(document.querySelector(selector)!)[property]
 
         const dark = theme === 'dark'
+        const rowStyle = getComputedStyle(document.querySelector('.ce-sidebar-button')!)
+        expect(rowStyle.minHeight).toBe('40px')
+        expect(rowStyle.width).toBe('100%')
+        expect(rowStyle.color).toBe(dark ? '#ededed' : '#0d0d0d')
         expect(color('.ce-panel', 'backgroundColor')).toBe(dark ? '#2a2a2a' : '#ffffff')
         expect(color('.ce-control', 'color')).toBe(dark ? '#ededed' : '#0d0d0d')
         expect(color('.ce-dialog', 'backgroundColor')).toBe(dark ? '#2a2a2a' : '#ffffff')
