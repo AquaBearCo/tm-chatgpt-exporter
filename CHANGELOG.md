@@ -2,6 +2,10 @@
 
 The history of the original is in `upstream/CHANGELOG.md`.
 
+## 3.3.1
+
+- The repository is now `AquaBearCo/tm-chatgpt-exporter`, and updates come from there. Nothing else changed. The script keeps its name in Tampermonkey, so settings and the record of saved chats stay.
+
 ## 3.3.0
 
 - **Go back to** a day: the bulk list and the sync read back to that day instead of a number of chats, and leave out what was last changed before it.

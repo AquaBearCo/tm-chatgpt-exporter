@@ -4,7 +4,7 @@ import monkey from 'vite-plugin-monkey'
 import packageJson from './package.json' with { type: 'json' }
 import { sbom } from './scripts/sbom-plugin'
 
-const SCRIPT_URL = 'https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js'
+const SCRIPT_URL = 'https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js'
 
 // https://vitejs.dev/config/
 export default defineConfig({

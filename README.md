@@ -5,7 +5,7 @@ It is the AB fork, English only, of [ChatGPT Exporter](https://github.com/pionxz
 
 **Install or update:** open this link in the browser that has Tampermonkey, and press Install:
 
-https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
+https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
 
 ## Install
 
@@ -13,7 +13,7 @@ https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGP
 2. Open the link above and press **Install**.
 3. Reload ChatGPT. The control is at the bottom left. The bottom of the settings shows which version is running.
 
-Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.3.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.3.1-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
 ### Where the exports go
 

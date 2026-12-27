@@ -1,15 +1,15 @@
 // ==UserScript==
 // @name         ChatGPT Exporter - AB Fork
 // @namespace    chatgpt-exporter-ab-fork
-// @version      3.3.0
+// @version      3.3.1
 // @author       pionxzh
 // @description  Archive ChatGPT conversations as complete JSON with their files. AB fork of ChatGPT Exporter by pionxzh.
 // @license      MIT
 // @icon         https://chatgpt.com/favicon.ico
 // @homepage     https://github.com/pionxzh/chatgpt-exporter
 // @homepageURL  https://github.com/pionxzh/chatgpt-exporter
-// @downloadURL  https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
-// @updateURL    https://raw.githubusercontent.com/AquaBearCo/chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
+// @downloadURL  https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
+// @updateURL    https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/ChatGPT-Exporter-AB-Fork.user.js
 // @match        https://chatgpt.com/*
 // @match        https://chat.openai.com/*
 // @exclude      https://chatgpt.com/api/*
@@ -21509,7 +21509,7 @@ ${p}
 		if (oobaData.visible[0] && oobaData.visible[0][0] === "<|BEGIN-VISIBLE-CHAT|>") oobaData.visible[0][0] = "";
 		return JSON.stringify(oobaData, null, 2);
 	}
-	var version = "3.3.0";
+	var version = "3.3.1";
 	var title = "ChatGPT Exporter - AB Fork";
 	var upstreamVersion = "2.44.0";
 	var EXPORTER_NAME = title;
