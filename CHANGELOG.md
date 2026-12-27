@@ -2,6 +2,12 @@
 
 The history of the original is in `upstream/CHANGELOG.md`.
 
+## 3.4.0
+
+- Export appears in the expanded ChatGPT sidebar above the account row. Tampermonkey's Open exporter command is available as a fallback.
+- Bulk Export always writes one archive per chat, with attachments bundled when present. Read folder remains visible without choosing an output format.
+- The date filter stays. The dialog shows selected, eligible and saved counts, and offers separate controls for run limit, batch size, pause and optional jitter.
+
 ## 3.3.1
 
 - The repository is now `AquaBearCo/tm-chatgpt-exporter`, and updates come from there. Nothing else changed. The script keeps its name in Tampermonkey, so settings and the record of saved chats stay.

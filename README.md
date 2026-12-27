@@ -13,7 +13,7 @@ https://raw.githubusercontent.com/AquaBearCo/tm-chatgpt-exporter/master/dist/Cha
 2. Open the link above and press **Install**.
 3. Reload ChatGPT. Choose Export in the expanded sidebar just above the account row. If that row is not available, use Tampermonkey → Open exporter. The bottom of the settings shows which version is running.
 
-Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.3.1-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
+Without the link: Tampermonkey > Dashboard > Utilities > Import from file, and choose `dist/ChatGPT-Exporter-AB-Fork-3.4.0-tampermonkey.zip` without unpacking it. Use one way or the other, or Tampermonkey may list the script twice.
 
 ### Where the exports go
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import JSZip from 'jszip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { version } from '../package.json'
 import type { ApiConversationWithId } from '../src/api'
 import type { ArchiveInfo, ArchiveManifest } from '../src/archive/schema'
 import type { Settings } from '../src/settings/schema'
@@ -115,7 +116,7 @@ describe('archive of one conversation', () => {
     it('describes the conversation without making anything up', async () => {
         const { _archive: info } = (await exportOne(rich())).json as { _archive: ArchiveInfo }
         expect(info).toMatchObject({ schema: 'chatgpt-exporter-local/conversation', schema_version: '1.0.0', status: 'complete', issues: [], list_entry: null })
-        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version: '3.3.1', upstream_version: '2.44.0' })
+        expect(info.exporter).toEqual({ name: 'ChatGPT Exporter - AB Fork', version, upstream_version: '2.44.0' })
         expect(info.conversation).toEqual({
             id: RICH_ID,
             title: 'Hermes Configuration',

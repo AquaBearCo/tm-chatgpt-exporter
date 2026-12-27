@@ -23,10 +23,11 @@ const options = {
 const readme = `${title} ${version}
 
 Install or update in Tampermonkey
-1. Turn off or delete every other ChatGPT Exporter in Tampermonkey.
+1. Disable other ChatGPT Exporter copies in Tampermonkey and Violentmonkey.
 2. Tampermonkey > Dashboard > Utilities > Import from file: choose this ZIP. Do not unpack it.
 3. Press Import.
-4. Reload ChatGPT. The Export button is at the bottom left.
+4. Reload ChatGPT and choose Export just above the account row in the sidebar.
+   If the row is unavailable, use Tampermonkey > Open exporter.
 
 Exports go to the folder chatgpt-export-ab in your downloads.
 

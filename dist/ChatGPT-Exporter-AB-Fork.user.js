@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Exporter - AB Fork
 // @namespace    chatgpt-exporter-ab-fork
-// @version      3.3.1
+// @version      3.4.0
 // @author       pionxzh
 // @description  Archive ChatGPT conversations as complete JSON with their files. AB fork of ChatGPT Exporter by pionxzh.
 // @license      MIT
@@ -21392,7 +21392,7 @@ ${p}
 		if (oobaData.visible[0] && oobaData.visible[0][0] === "<|BEGIN-VISIBLE-CHAT|>") oobaData.visible[0][0] = "";
 		return JSON.stringify(oobaData, null, 2);
 	}
-	var version = "3.3.1";
+	var version = "3.4.0";
 	var title = "ChatGPT Exporter - AB Fork";
 	var upstreamVersion = "2.44.0";
 	var EXPORTER_NAME = title;
